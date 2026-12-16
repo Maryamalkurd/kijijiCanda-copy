@@ -1,0 +1,38 @@
+# ---- Secrets: never upload these (Stripe keys, Google ID, admin login, database password) ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---- Installed packages (anyone can recreate them with npm install) ----
+node_modules/
+
+# ---- Build output ----
+client/dist/
+dist/
+.vite/
+
+# ---- Photos uploaded by your users ----
+server/uploads/
+
+# ---- Logs and temporary files ----
+*.log
+npm-debug.log*
+.npm/
+*.tmp
+
+# ---- Test / coverage output ----
+coverage/
+
+# ---- Editor and operating system files ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Zip files and local database backups ----
+*.zip
+*.dump
+*.bak
