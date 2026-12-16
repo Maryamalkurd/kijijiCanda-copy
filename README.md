@@ -1,4 +1,4 @@
-# nearby
+#Nearby
 
 A local classifieds marketplace in the style of Kijiji. People post ads, message each other, review items and pay by card,
 while an admin approves ads and watches over everything from a hidden panel.
