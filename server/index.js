@@ -6,6 +6,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import Stripe from 'stripe';
 import { OAuth2Client } from 'google-auth-library';
+import { createBot, DEFAULT_KB } from './bot.js';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -61,8 +62,16 @@ try {
     ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`);
   await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id TEXT UNIQUE');
   await pool.query('ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL');
-  console.log(`Database: ${d.name} (payment and Google sign-in columns ready)`);
-} catch (e) { console.error('Database check failed:', e.message, '- run "npm run db:migrate" in /server'); }
+  await pool.query('ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS from_bot BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS flagged BOOLEAN NOT NULL DEFAULT false');
+  await pool.query(`CREATE TABLE IF NOT EXISTS kb_articles (
+    id SERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+    tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || body)) STORED,
+    updated_at TIMESTAMPTZ DEFAULT now())`);
+  await pool.query('CREATE INDEX IF NOT EXISTS kb_tsv_idx ON kb_articles USING GIN (tsv)');
+  const { rows: [kb] } = await pool.query('SELECT count(*)::int AS n FROM kb_articles');
+  if (!kb.n) for (const a of DEFAULT_KB) await pool.query('INSERT INTO kb_articles (title, body) VALUES ($1, $2)', [a.title, a.body]);
+  console.log(`Database: ${d.name} (payment, Google sign-in and assistant tables ready)`);
+} catch (e) { console.error('Database check failed:', e.message, '- run "npm run db:setup" in /server (or import server/db/database.sql)'); }
 
 const app = express();
 // Express 4 does not catch errors thrown inside async handlers (Node would crash the whole API).
@@ -106,6 +115,9 @@ async function viewer(req) {
     return (await pool.query('SELECT id FROM users WHERE id=$1', [p.id])).rows[0] || null;
   } catch { return null; }
 }
+
+const bot = createBot({ pool, getSettings });
+console.log(bot.enabled ? `Help assistant: ON (${bot.model})` : 'Help assistant: OFF (set ANTHROPIC_API_KEY in server/.env and run: npm install @anthropic-ai/sdk)');
 
 const sign = (u) => jwt.sign({ id: u.id, name: u.name }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
@@ -272,7 +284,7 @@ app.delete('/api/ads/:id', auth, async (req, res) => {
 });
 
 // ---- Public settings ----
-app.get('/api/settings/public', async (_req, res) => res.json({ fee_percent: (await getSettings()).fee_percent, google_client_id: googleClientId || null }));
+app.get('/api/settings/public', async (_req, res) => res.json({ fee_percent: (await getSettings()).fee_percent, google_client_id: googleClientId || null, assistant: bot.enabled }));
 
 // ---- Cart (shown inside the user's dashboard) ----
 app.get('/api/cart', auth, async (req, res) => {
@@ -476,6 +488,7 @@ app.get('/api/admin/stats', admin, async (_req, res) => {
     (SELECT count(*) FROM conversations)::int AS conversations,
     (SELECT count(*) FROM messages)::int AS messages,
     (SELECT count(*) FROM support_messages WHERE NOT from_admin AND read_at IS NULL)::int AS unread_support,
+    (SELECT count(*) FROM users u WHERE ${NEEDS_HUMAN('u.id')})::int AS needs_human,
     (SELECT COALESCE(sum(amount),0) FROM orders WHERE status IN ('confirmed','completed'))::float AS sales,
     (SELECT COALESCE(sum(fee),0) FROM orders WHERE status IN ('confirmed','completed'))::float AS fees`);
   res.json(s);
@@ -677,10 +690,13 @@ app.delete('/api/admin/messages/:id', admin, async (req, res) => {
 
 // ---- Support: a user's private thread with the admin (the "contact admin" icon) ----
 const supportBody = (req) => String(req.body.body || '').trim();
+// A chat "needs a human" when the assistant handed it over and no admin has answered since
+const NEEDS_HUMAN = (col) => `EXISTS (SELECT 1 FROM support_messages f WHERE f.user_id = ${col} AND f.flagged AND f.created_at >
+  COALESCE((SELECT max(h.created_at) FROM support_messages h WHERE h.user_id = ${col} AND h.from_admin AND NOT h.from_bot), 'epoch'::timestamptz))`;
 
 app.get('/api/support', auth, async (req, res) => {
   await pool.query('UPDATE support_messages SET read_at=now() WHERE user_id=$1 AND from_admin AND read_at IS NULL', [req.user.id]);
-  const { rows } = await pool.query('SELECT id,from_admin,body,created_at FROM support_messages WHERE user_id=$1 ORDER BY id', [req.user.id]);
+  const { rows } = await pool.query('SELECT id,from_admin,from_bot,flagged,body,created_at FROM support_messages WHERE user_id=$1 ORDER BY id', [req.user.id]);
   res.json(rows);
 });
 app.get('/api/support/unread', auth, async (req, res) => {
@@ -691,7 +707,11 @@ app.post('/api/support', auth, async (req, res) => {
   const body = supportBody(req);
   if (!body || body.length > 2000) return res.status(400).json({ error: 'Write a message of up to 2000 characters.' });
   await pool.query('INSERT INTO support_messages (user_id,from_admin,body) VALUES ($1,false,$2)', [req.user.id, body]);
-  res.status(201).json({ ok: true });
+  // The help assistant answers, or hands the chat to an admin. A failure here never loses the user's message.
+  let reply = null;
+  try { reply = req.body.human ? await bot.handoff(req.user.id) : await bot.respond(req.user.id, req.user.name); }
+  catch (e) { console.error('Assistant failed:', e.message); }
+  res.status(201).json({ ok: true, reply });
 });
 
 app.get('/api/admin/support', admin, async (_req, res) => {
@@ -699,16 +719,17 @@ app.get('/api/admin/support', admin, async (_req, res) => {
     `SELECT u.id AS user_id,u.name,u.email,
        (SELECT body FROM support_messages WHERE user_id=u.id ORDER BY id DESC LIMIT 1) AS last_body,
        (SELECT max(created_at) FROM support_messages WHERE user_id=u.id) AS last_at,
-       (SELECT count(*) FROM support_messages WHERE user_id=u.id AND NOT from_admin AND read_at IS NULL)::int AS unread
+       (SELECT count(*) FROM support_messages WHERE user_id=u.id AND NOT from_admin AND read_at IS NULL)::int AS unread,
+       ${NEEDS_HUMAN('u.id')} AS needs_human
      FROM users u WHERE EXISTS (SELECT 1 FROM support_messages WHERE user_id=u.id)
-     ORDER BY unread DESC, last_at DESC`);
+     ORDER BY needs_human DESC, unread DESC, last_at DESC`);
   res.json(rows);
 });
 app.get('/api/admin/support/:userId', admin, async (req, res) => {
   const { rows: [user] } = await pool.query('SELECT id,name,email FROM users WHERE id=$1', [req.params.userId]);
   if (!user) return res.status(404).json({ error: 'User not found.' });
   await pool.query('UPDATE support_messages SET read_at=now() WHERE user_id=$1 AND NOT from_admin AND read_at IS NULL', [user.id]);
-  const { rows } = await pool.query('SELECT id,from_admin,body,created_at FROM support_messages WHERE user_id=$1 ORDER BY id', [user.id]);
+  const { rows } = await pool.query('SELECT id,from_admin,from_bot,flagged,body,created_at FROM support_messages WHERE user_id=$1 ORDER BY id', [user.id]);
   res.json({ user, messages: rows });
 });
 app.post('/api/admin/support/:userId', admin, async (req, res) => {
@@ -726,6 +747,26 @@ app.delete('/api/admin/cart/:userId/:adId', admin, async (req, res) => {
   res.status(204).end();
 });
 
+// ---- Help articles the assistant searches (edited in Admin > Knowledge) ----
+const kbFields = (b) => ({ title: String(b.title || '').trim().slice(0, 120), body: String(b.body || '').trim().slice(0, 4000) });
+app.get('/api/admin/kb', admin, async (_req, res) => {
+  res.json((await pool.query('SELECT id,title,body,updated_at FROM kb_articles ORDER BY title')).rows);
+});
+app.post('/api/admin/kb', admin, async (req, res) => {
+  const { title, body } = kbFields(req.body);
+  if (!title || !body) return res.status(400).json({ error: 'A title and a text are required.' });
+  res.status(201).json((await pool.query('INSERT INTO kb_articles (title,body) VALUES ($1,$2) RETURNING id', [title, body])).rows[0]);
+});
+app.put('/api/admin/kb/:id', admin, async (req, res) => {
+  const { title, body } = kbFields(req.body);
+  if (!title || !body) return res.status(400).json({ error: 'A title and a text are required.' });
+  const { rowCount } = await pool.query('UPDATE kb_articles SET title=$1, body=$2, updated_at=now() WHERE id=$3', [title, body, req.params.id]);
+  rowCount ? res.json({ ok: true }) : res.status(404).json({ error: 'Article not found.' });
+});
+app.delete('/api/admin/kb/:id', admin, async (req, res) => {
+  await pool.query('DELETE FROM kb_articles WHERE id=$1', [req.params.id]); res.status(204).end();
+});
+
 for (const k of ['JWT_SECRET', 'ADMIN_USERNAME', 'ADMIN_PASSWORD'])
   if (!process.env[k]) console.warn(`WARNING: ${k} is missing in server/.env`);
 
@@ -736,7 +777,7 @@ if (fs.existsSync(dist)) app.use(express.static(dist));
 app.use((err, _req, res, _next) => {
   if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'Image is too large (max 5 MB).' });
   console.error(err);
-  res.status(500).json({ error: 'Server error. If you just updated the project, run "npm run db:migrate" in /server and restart it.' });
+  res.status(500).json({ error: 'Server error. If you just updated the project, run "npm run db:setup" in /server and restart it.' });
 });
 
 app.listen(process.env.PORT || 4000, () => console.log(`API running on http://localhost:${process.env.PORT || 4000}`));

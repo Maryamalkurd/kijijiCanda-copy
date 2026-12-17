@@ -2,11 +2,12 @@
   "name": "classifieds-server",
   "type": "module",
   "scripts": {
-  "dev": "node --watch --env-file=.env index.js",
-  "start": "node --env-file=.env index.js",
-  "db:setup": "node --env-file=.env db/setup.js"
-},
+    "dev": "node --watch --env-file=.env index.js",
+    "start": "node --env-file=.env index.js",
+    "db:setup": "node --env-file=.env db/setup.js"
+  },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
     "bcrypt": "^5.1.1",
     "cors": "^2.8.5",
     "express": "^4.19.2",

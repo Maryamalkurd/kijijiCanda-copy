@@ -57,7 +57,7 @@ function AdminLogin({ onDone }) {
   );
 }
 
-const TABS = ['overview', 'users', 'ads', 'orders', 'reviews', 'messages', 'support', 'settings'];
+const TABS = ['overview', 'users', 'ads', 'orders', 'reviews', 'messages', 'support', 'knowledge', 'settings'];
 
 function Admin({ token, onLogout }) {
   const [tab, setTab] = useState('overview');
@@ -76,6 +76,7 @@ function Admin({ token, onLogout }) {
       {tab === 'reviews' && <ReviewsTab {...P} />}
       {tab === 'messages' && <Messages {...P} />}
       {tab === 'support' && <Support {...P} />}
+      {tab === 'knowledge' && <Knowledge {...P} />}
       {tab === 'settings' && <Settings {...P} />}
     </div>
   );
@@ -93,6 +94,7 @@ function Overview({ token, go }) {
         <button onClick={() => go('ads')}><b>{s.pending_ads}</b> ads waiting for approval</button>
         <button onClick={() => go('orders')}><b>{s.pending_orders}</b> payments waiting for confirmation</button>
         <button onClick={() => go('support')}><b>{s.unread_support}</b> unread support messages</button>
+        <button onClick={() => go('support')}><b>{s.needs_human}</b> chats waiting for a human</button>
       </div>
       <div className="stats">{cards.map(([l, v]) => <div key={l}><span>{v}</span>{l}</div>)}</div>
       <h2>Live activity <small>updates every 10 seconds</small></h2>
@@ -204,7 +206,7 @@ function Orders({ token }) {
   const [rows, load] = useData('/admin/orders', token, 10000);
   if (!rows) return <Wait d={rows} />;
   if (!rows.length) return <p className="empty">No orders yet.</p>;
-  const next = { pending: [['confirmed', 'Confirm payment'], ['cancelled', 'Cancel']], confirmed: [['completed', 'Mark completed'], ['cancelled', 'Cancel']] };
+  const next = { unpaid: [['cancelled', 'Cancel']], pending: [['confirmed', 'Confirm payment'], ['cancelled', 'Cancel']], confirmed: [['completed', 'Mark completed'], ['cancelled', 'Cancel']] };
   return (
     <Table head={['Order', 'Buyer', 'Item', 'Total', 'Card', 'Status', '']}>
       {rows.map((o) => (
@@ -212,10 +214,10 @@ function Orders({ token }) {
           <td>#{o.id}<br /><small>{ago(o.created_at)}</small></td>
           <td>{o.buyer_name}<br /><small>{o.buyer_email}</small></td>
           <td>{o.items.map((i) => `${i.title} (${adRef(i.ad_id)})`).join(', ')}</td>
-          <td>{money(Number(o.amount) + Number(o.fee))}</td><td>•••• {o.card_last4}</td><td>{o.status}</td>
+          <td>{money(Number(o.amount) + Number(o.fee))}</td><td>{o.card_brand ? o.card_brand + ' ' : ''}•••• {o.card_last4 || '----'}</td><td>{o.status}</td>
           <td className="acts">
             {(next[o.status] || []).map(([s, label]) => (
-              <button key={s} className={`plain ${s === 'cancelled' ? 'danger' : ''}`} onClick={() => run(token, '/admin/orders/' + o.id, 'PATCH', { status: s }, load, s === 'cancelled' ? 'Cancel this order and put the item back on sale?' : null)}>{label}</button>
+              <button key={s} className={`plain ${s === 'cancelled' ? 'danger' : ''}`} onClick={() => run(token, '/admin/orders/' + o.id, 'PATCH', { status: s }, load, s === 'cancelled' ? 'Cancel this order, refund the buyer if it was paid, and put the item back on sale?' : null)}>{label}</button>
             ))}
             <Del onClick={() => run(token, '/admin/orders/' + o.id, 'DELETE', undefined, load, 'Delete this order permanently?')} />
           </td>
@@ -251,7 +253,7 @@ function Messages({ token }) {
       {sup.length === 0 ? <p className="hint">No one has written to you yet.</p> : (
         <Table head={['User', 'Last message', 'When', 'Unread', '']}>
           {sup.map((r) => (
-            <tr key={r.user_id}><td>{r.name}<br /><small>{r.email}</small></td><td className="snip">{r.last_body}</td><td>{ago(r.last_at)}</td>
+            <tr key={r.user_id}><td>{r.name}{r.needs_human && <span className="badge" style={{ background: '#d93025' }}>needs a human</span>}<br /><small>{r.email}</small></td><td className="snip">{r.last_body}</td><td>{ago(r.last_at)}</td>
               <td>{r.unread > 0 ? <b className="err">{r.unread}</b> : 0}</td>
               <td><button className="btn small" onClick={() => setSupSel(r.user_id)}>Open and reply</button></td></tr>
           ))}
@@ -297,7 +299,7 @@ function Support({ token }) {
   return (
     <Table head={['User', 'Last message', 'When', 'Unread', '']}>
       {rows.map((r) => (
-        <tr key={r.user_id}><td>{r.name}<br /><small>{r.email}</small></td><td className="snip">{r.last_body}</td><td>{ago(r.last_at)}</td>
+        <tr key={r.user_id}><td>{r.name}{r.needs_human && <span className="badge" style={{ background: '#d93025' }}>needs a human</span>}<br /><small>{r.email}</small></td><td className="snip">{r.last_body}</td><td>{ago(r.last_at)}</td>
           <td>{r.unread > 0 ? <b className="err">{r.unread}</b> : 0}</td>
           <td className="acts"><button className="btn small" onClick={() => setSel(r.user_id)}>Open</button>
             <Del onClick={() => run(token, '/admin/support/' + r.user_id, 'DELETE', undefined, load, 'Delete this whole support thread?')} /></td></tr>
@@ -320,13 +322,48 @@ function SupportThread({ uid, token, back }) {
       <button className="plain" onClick={back}>‹ All support threads</button>
       <h2>{d.user.name} <small>{d.user.email}</small></h2>
       <div className="thread">
-        {d.messages.map((m) => <div key={m.id} className={'bubble ' + (m.from_admin ? 'me' : 'them')}>{m.body}<small>{m.from_admin ? 'You · ' : ''}{ago(m.created_at)}</small></div>)}
+        {d.messages.map((m) => <div key={m.id} className={'bubble ' + (m.from_admin ? 'me' : 'them')}>{m.body}<small>{m.from_bot ? 'Assistant (AI) · ' : m.from_admin ? 'You · ' : ''}{m.flagged ? 'handed over · ' : ''}{ago(m.created_at)}</small></div>)}
       </div>
       <form className="composer" onSubmit={send}>
         <input aria-label="Reply" placeholder="Reply to the user…" maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} />
         <button className="btn">Send</button>
       </form>
     </div>
+  );
+}
+
+function Knowledge({ token }) {
+  const [rows, load] = useData('/admin/kb', token);
+  const [edit, setEdit] = useState(null);
+  const [msg, setMsg] = useState('');
+  if (!rows) return <Wait d={rows} />;
+  const save = async (e) => {
+    e.preventDefault(); setMsg('');
+    try {
+      await call(token, edit.id ? '/admin/kb/' + edit.id : '/admin/kb', edit.id ? 'PUT' : 'POST', { title: edit.title, body: edit.body });
+      setEdit(null); load();
+    } catch (x) { setMsg(x.message); }
+  };
+  return (
+    <>
+      <p className="hint">The help assistant answers from these articles. Keep them short and correct. Do not put secrets or personal data here.</p>
+      <button className="btn small" onClick={() => setEdit({ title: '', body: '' })}>New article</button>
+      {edit && (
+        <form className="authcard wide" onSubmit={save} style={{ margin: '16px 0' }}>
+          <label>Title<input required maxLength={120} value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} /></label>
+          <label>Text<textarea required rows="8" maxLength={4000} value={edit.body} onChange={(e) => setEdit({ ...edit, body: e.target.value })} /></label>
+          {msg && <p className="err" role="alert">{msg}</p>}
+          <div className="acts"><button className="btn">Save</button><button type="button" className="plain" onClick={() => setEdit(null)}>Cancel</button></div>
+        </form>
+      )}
+      <Table head={['Title', 'Updated', '']}>
+        {rows.map((a) => (
+          <tr key={a.id}><td>{a.title}</td><td>{ago(a.updated_at)}</td>
+            <td className="acts"><button className="plain" onClick={() => setEdit({ id: a.id, title: a.title, body: a.body })}>Edit</button>
+              <Del onClick={() => run(token, '/admin/kb/' + a.id, 'DELETE', undefined, load, 'Delete this article?')} /></td></tr>
+        ))}
+      </Table>
+    </>
   );
 }
 

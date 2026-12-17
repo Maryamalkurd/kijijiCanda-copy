@@ -24,7 +24,7 @@ BEGIN;
 -- ---------------------------------------------------------------------
 --  1. Tables
 -- ---------------------------------------------------------------------
-DROP TABLE IF EXISTS support_messages, reviews, messages, conversations, settings, cart_items, order_items, orders, ads, categories, users CASCADE;
+DROP TABLE IF EXISTS kb_articles, support_messages, reviews, messages, conversations, settings, cart_items, order_items, orders, ads, categories, users CASCADE;
 
 CREATE TABLE users (
   id SERIAL PRIMARY KEY,
@@ -125,12 +125,32 @@ CREATE TABLE cart_items (
 CREATE TABLE support_messages (
   id SERIAL PRIMARY KEY,
   user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  from_admin BOOLEAN NOT NULL DEFAULT false,
+  from_admin BOOLEAN NOT NULL DEFAULT false,          -- true = sent by the support side (an admin or the assistant)
+  from_bot BOOLEAN NOT NULL DEFAULT false,            -- true = written by the AI help assistant
+  flagged BOOLEAN NOT NULL DEFAULT false,             -- true = the assistant handed this chat to an admin
   body TEXT NOT NULL,
   read_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX support_user_idx ON support_messages (user_id, id);
+
+-- Help articles: the AI help assistant searches these (edit them in Admin > Knowledge)
+CREATE TABLE kb_articles (
+  id SERIAL PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || body)) STORED,
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX kb_tsv_idx ON kb_articles USING GIN (tsv);
+INSERT INTO kb_articles (title, body) VALUES ($kb$How buying works$kb$, $kb$Browse by category or search by keyword, city, price, or an ad number such as #000123. On an ad page you can message the seller, add the item to your cart, or press Buy now. At checkout you pay by card (Mastercard, Visa or American Express) on Stripe's secure payment page. While you pay, the items are held for you for up to one hour. When the payment succeeds the order is confirmed and the items are marked sold. Then arrange pickup with the seller by message.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Payments, fees and refunds$kb$, $kb$Only real card payments are accepted. Card numbers are never stored on this site, only the card brand and the last four digits. A small buyer-protection fee is added to the total and shown at checkout. If you paid and need to cancel, contact an admin in this chat; an admin can cancel the order and the refund goes back to the original card through Stripe. Banks usually need several business days to show the refund.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Order statuses$kb$, $kb$Unpaid: the order was started but the payment is not finished; the items are held for up to one hour, and you can finish paying or cancel from the order page. Confirmed: the payment was received and the items are marked sold. Completed: the order is finished. Cancelled: the order was cancelled and the items went back on sale; if you had paid, the money is refunded.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Posting an ad$kb$, $kb$Press Post, choose a category, and write a title, description and city. Leave the price empty to show Please Contact, or enter 0 for a free item. Every ad gets an ad number like #000123. New ads and edited ads may be reviewed by an admin before they appear. Statuses: pending (waiting for review), active (visible to everyone), rejected (the admin gives a reason), reserved (a buyer is paying), sold, and removed. If an ad is rejected, fix it and save it again to send it back for review.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Messages and safety$kb$, $kb$Use Message seller on an ad page to write to the owner; free items have a message box under the ad. Find your conversations under Messages in the top bar. Site admins may review messages to keep the marketplace safe. Never share card numbers or passwords in messages. Meet in a public place, check the item before paying, and report anything suspicious to the admin in this chat.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Reviews$kb$, $kb$You can rate an ad from 1 to 5 stars and write a comment. You can leave one review per ad, and not on your own ads. Reviews from people with a confirmed purchase show a Verified buyer badge. You can delete your own review. Admins can remove reviews that break the rules.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Account and sign in$kb$, $kb$Create an account with your email, or choose Continue with Google. A Google account has no password on this site; always use the Google button for it. If you forgot your password or need your account changed or deleted, write to an admin in this chat.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Contacting the admin$kb$, $kb$Use the round chat button at the bottom right of any page. The help assistant answers common questions and can look up your own ads, orders and cart. For refunds, cancellations, reports or anything it cannot do, it passes the chat to an admin, who replies in the same conversation. You can also press Talk to a human at any time.$kb$);
 
 CREATE INDEX ads_search_idx ON ads USING GIN (to_tsvector('english', title || ' ' || description));
 CREATE INDEX ads_category_idx ON ads (category_id, created_at DESC);
@@ -459,4 +479,5 @@ SELECT 'users' AS table_name, count(*) AS total FROM users
 UNION ALL SELECT 'categories', count(*) FROM categories
 UNION ALL SELECT 'ads', count(*) FROM ads
 UNION ALL SELECT 'reviews', count(*) FROM reviews
-UNION ALL SELECT 'settings', count(*) FROM settings;
+UNION ALL SELECT 'settings', count(*) FROM settings
+UNION ALL SELECT 'kb_articles', count(*) FROM kb_articles;

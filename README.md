@@ -106,6 +106,9 @@ Settings live in `server/.env` (copy `.env.example`). The file is read only when
 | `CURRENCY` | `cad`, `usd`, ... |
 | `ALLOW_TEST_PAYMENTS` | Keep `false`. See [Stripe payments](#stripe-payments) |
 | `GOOGLE_CLIENT_ID` | Google OAuth Web client ID. Empty hides the Google button |
+| `ANTHROPIC_API_KEY` | Turns on the AI help assistant (optional, see below) |
+| `ANTHROPIC_MODEL` | Claude model for the assistant, default `claude-haiku-5-5` |
+| `BOT_DAILY_LIMIT` | Assistant replies per user per 24 hours, default `30` |
 | `NODE_ENV` | Set `production` when deployed |
 
 ---
@@ -146,12 +149,39 @@ A Google account whose email matches an existing account is linked to it; otherw
 
 ---
 
+## AI help assistant (optional)
+
+The round chat button talks to an **assistant that knows your app**. It answers from two sources and can hand the chat to a human:
+
+- **Help articles** (database table `kb_articles`, searched with PostgreSQL full-text search): how buying, fees, refunds, order statuses, posting and safety work. The admin edits them in **Admin > Knowledge**.
+- **Live data through read-only tools:** the user's own ads, orders, sales and cart; public listings; the current fee and approval settings.
+
+**Turn it on**
+```powershell
+cd server
+npm install @anthropic-ai/sdk
+```
+Add `ANTHROPIC_API_KEY=your-key` (from the Claude Console) to `server\.env` and restart. The startup line should say `Help assistant: ON`. Without a key the chat works exactly as before (user to admin), and the **Talk to a human** button still works.
+
+**How permissions are enforced**
+- The assistant never gets a database connection or writes SQL. It can call only the fixed tools in `server/bot.js`, and each tool is a prepared query.
+- The user id comes from the server's login check on every request. No tool has a user id, email or password parameter, so the model cannot ask for someone else's data.
+- Tools are read-only. It cannot refund, cancel, delete or approve anything; for those it calls `handoff_to_admin`, which flags the chat for an admin (the Support tab shows **needs a human**).
+- Ad titles, descriptions and messages are treated as untrusted data (they might contain injected instructions). The system prompt tells the model to ignore instructions found in tool results.
+- The assistant stays silent for 12 hours after an admin replies in the chat, and stops after `BOT_DAILY_LIMIT` replies per user per day. Every answer is saved in the chat, so the admin sees exactly what the user was told.
+
+**Privacy:** the text of the chat and the tool results needed to answer are sent to Anthropic's API. Only the user's first name is sent, never email addresses or other users' data. Say so in your privacy notice; the chat window already tells users the answers are AI-generated and admins may read the chat.
+
+**Cost control:** replies are limited to 700 tokens, history to 12 messages, tool loops to 6 calls, and each user to `BOT_DAILY_LIMIT` replies per day.
+
+**Going further (vectors):** to search by meaning instead of keywords, enable the `pgvector` extension, add an `embedding` column to `kb_articles`, fill it with an embeddings provider, and replace the query in `search_help`. Keyword search is usually enough for a small help center.
+
 ## Admin panel
 
 Open `http://localhost:5173/#/admin`. It is not linked anywhere on the site. Sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
 Ten wrong attempts block an address for 15 minutes, and the admin session lasts 8 hours.
 
-Tabs: **Overview**, **Users**, **Ads**, **Orders**, **Reviews**, **Messages**, **Support**, **Settings**.
+Tabs: **Overview**, **Users**, **Ads**, **Orders**, **Reviews**, **Messages**, **Support**, **Knowledge** (help articles for the assistant), **Settings**.
 Admins can read conversations, so keep your privacy notice accurate. Users are told in the app that messages may be reviewed.
 
 ---
@@ -190,6 +220,7 @@ Most hosts erase local disks on redeploy, so keep uploads on persistent storage 
 ```
 server/
   index.js                the whole API
+  bot.js                  the AI help assistant: read-only tools, tool loop, limits
   .env                    your settings (never commit)
   db/database.sql         the complete database: tables, categories, settings, sample data
   db/setup.js             runs database.sql  (npm run db:setup)
@@ -199,7 +230,7 @@ client/
   src/Checkout.jsx        buy box, cart panel, checkout, order page
   src/GoogleButton.jsx    Continue with Google
   src/Reviews.jsx         reviews                   src/Messages.jsx  inbox and conversation
-  src/Support.jsx         chat with the admin       src/Admin.jsx     hidden admin panel
+  src/Support.jsx         chat widget (assistant + admin)   src/Admin.jsx  hidden admin panel
   src/Help.jsx            help page                 src/lib.js        api helper and small utilities
 .gitignore                keeps secrets and node_modules out of Git
 ```
@@ -241,7 +272,7 @@ User calls send `Authorization: Bearer <token>`. Admin calls use the token from 
 
 ## Known limitations
 
-Chat uses polling, not websockets. There are no email notifications. Sellers are not paid out through Stripe. There is one admin account.
+Chat uses polling, not websockets. The assistant is read-only and uses keyword search over the help articles. There are no email notifications. Sellers are not paid out through Stripe. There is one admin account.
 Card payments need a verified live Stripe account before anyone can check out.
 
 ---
@@ -261,6 +292,7 @@ Card payments need a verified live Stripe account before anyone can check out.
 | `Stripe payments: OFF ... length 23` | The key is a placeholder or cut short. Copy the whole secret key. |
 | `Stripe payments: DISABLED` | A test key is in use and only real payments are accepted. Use a live key. |
 | `Could not start the payment: ...` | The text after the colon is Stripe's reason. |
+| `Help assistant: OFF` | Set `ANTHROPIC_API_KEY`, run `npm install @anthropic-ai/sdk` in `server`, restart. |
 | No Google button | `GOOGLE_CLIENT_ID` is missing. Set it, restart the API, press Ctrl+F5. |
 | Google `invalid_client` | `GOOGLE_CLIENT_ID` is wrong or not the Web client ID. |
 | Google `origin_mismatch` | Add `http://localhost:5173` to *Authorized JavaScript origins*. |
