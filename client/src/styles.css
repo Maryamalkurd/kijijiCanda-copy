@@ -108,9 +108,10 @@ td a{color:var(--purple);text-decoration:underline}
 
 .menu{position:relative}
 .menu>button{background:none;border:0;font-weight:600;padding:9px 14px;border-radius:999px;color:inherit}
-.menu:hover>button,.menu:focus-within>button{background:var(--soft)}
+.menu:hover>button,.menu.open>button{background:var(--soft)}
 .drop{display:none;position:absolute;top:100%;left:0;z-index:30;background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.18);grid-template-columns:repeat(3,minmax(160px,1fr));gap:16px 24px;width:min(680px,92vw)}
-.menu:hover .drop,.menu:focus-within .drop{display:grid}
+.menu:hover .drop,.menu.open .drop{display:grid}
+.menu.closed .drop{display:none!important}
 .drop h4{margin:0 0 4px;font:700 .95rem 'Bricolage Grotesque',sans-serif}
 .drop h4 a{color:var(--ink);padding:0}
 .drop a{display:block;padding:3px 0;color:var(--muted);font-size:.92rem}
@@ -180,8 +181,22 @@ td .snip{max-width:420px}
 .fsafe{max-width:1200px;margin:0 auto;padding:12px 16px;border-top:1px solid #3a3868;font-size:.9rem;opacity:.9}
 .fbar{max-width:1200px;margin:0 auto;padding:14px 16px 24px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:.85rem;opacity:.85}
 @media(max-width:860px){.fgrid{grid-template-columns:1fr 1fr}.carttotal{flex-wrap:wrap}}
-
+.plainrow{width:100%;background:none;border:0;border-bottom:1px solid var(--line);text-align:left;font:inherit;cursor:pointer;color:inherit}
 .googlebox{display:grid;justify-items:center;gap:8px}
 .orline{margin:0;color:var(--muted);font-size:.9rem}
 .supnote{margin:0;padding:8px 14px 0;font-size:.8rem}
 .humanbtn{display:block;margin:0 auto 8px;font-size:.85rem}
+/* paid / shipping page */
+.paidhero{text-align:center}
+.paidhero .check{display:inline-grid;place-items:center;width:64px;height:64px;border-radius:50%;background:var(--green);color:#fff;font-size:2rem;font-weight:700}
+.paidhero h1{margin:8px 0 4px}
+.steps{display:flex;list-style:none;margin:6px 0;padding:0;gap:4px}
+.steps li{flex:1;text-align:center;padding:8px 4px;border-radius:8px;background:var(--soft);color:var(--muted);font-weight:600;font-size:.9rem}
+.steps li.done{background:#e3f4ea;color:#1c6b3f}.steps li.now{outline:2px solid var(--green)}
+.shipitem{border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:6px}
+.addrbox{background:var(--soft);border-radius:10px;padding:12px}
+/* close button of the chat window: round hover, no underline, tooltip that cannot be cut off */
+.suphead .minbtn{position:relative;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:none;color:#fff;cursor:pointer;text-decoration:none}
+.suphead .minbtn:hover,.suphead .minbtn:focus-visible{background:rgba(255,255,255,.22);text-decoration:none}
+.suphead .minbtn::after{content:attr(data-tip);position:absolute;right:0;top:calc(100% + 6px);white-space:nowrap;background:#1d1d2b;color:#fff;font-size:.78rem;padding:4px 8px;border-radius:6px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:2}
+.suphead .minbtn:hover::after,.suphead .minbtn:focus-visible::after{opacity:1}

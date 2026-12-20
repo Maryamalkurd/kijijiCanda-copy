@@ -19,6 +19,8 @@ export function SupportWidget({ session }) {
   const [pending, setPending] = useState(''); // the message being sent, shown while the answer is prepared
   const [err, setErr] = useState('');
   const end = useRef(null);
+  const panel = useRef(null);
+  const fab = useRef(null);
 
   useEffect(() => {
     const f = () => setOpen(true);
@@ -26,6 +28,16 @@ export function SupportWidget({ session }) {
     return () => window.removeEventListener('open-support', f);
   }, []);
   useEffect(() => { api('/settings/public').then((s) => setAssistant(!!s.assistant)).catch(() => {}); }, []);
+
+  useEffect(() => { // clicking anywhere else on the website, or pressing Escape, closes the chat (the draft is kept)
+    if (!open) return;
+    const away = (e) => { if (!panel.current?.contains(e.target) && !fab.current?.contains(e.target)) setOpen(false); };
+    const esc = (e) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', away);
+    document.addEventListener('touchstart', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
 
   const loadThread = () => api('/support', {}, token).then((m) => { setMsgs(m); setUnread(0); }).catch(() => {});
   useEffect(() => { // thread every 5 s while open, unread badge every 15 s while closed
@@ -55,8 +67,10 @@ export function SupportWidget({ session }) {
   return (
     <>
       {open && (
-        <div className="supportpanel" role="dialog" aria-label={assistant ? 'Help assistant' : 'Message the admin'} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
-          <div className="suphead"><strong>{assistant ? 'Help assistant' : 'Message the admin'}</strong><button className="plain" onClick={() => setOpen(false)} aria-label="Close">✕</button></div>
+        <div className="supportpanel" ref={panel} role="dialog" aria-label={assistant ? 'Help assistant' : 'Message the admin'} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
+          <div className="suphead"><strong>{assistant ? 'Help assistant' : 'Message the admin'}</strong><button className="minbtn" onClick={() => setOpen(false)} aria-label="Close chat" data-tip="Close chat">
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+            </button></div>
           {!token ? (
             <div className="supbody">
               <p>Sign in to chat with us.</p>
@@ -84,7 +98,7 @@ export function SupportWidget({ session }) {
           )}
         </div>
       )}
-      <button className="fab" onClick={() => setOpen((o) => !o)} aria-label="Contact admin" aria-expanded={open}>
+      <button className="fab" ref={fab} onClick={() => setOpen((o) => !o)} aria-label="Contact admin" aria-expanded={open}>
         <Icon />{unread > 0 && !open && <span className="badge fabbadge">{unread}</span>}
       </button>
     </>

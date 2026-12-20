@@ -7,9 +7,9 @@ try { ({ default: Anthropic } = await import('@anthropic-ai/sdk')); } catch { /*
 
 // Help articles the assistant searches (the admin can edit them in Admin > Knowledge). Also written into database.sql.
 export const DEFAULT_KB = [
-  { title: 'How buying works', body: "Browse by category or search by keyword, city, price, or an ad number such as #000123. On an ad page you can message the seller, add the item to your cart, or press Buy now. At checkout you pay by card (Mastercard, Visa or American Express) on Stripe's secure payment page. While you pay, the items are held for you for up to one hour. When the payment succeeds the order is confirmed and the items are marked sold. Then arrange pickup with the seller by message." },
+  { title: 'How buying works', body: "Browse by category or search by keyword, city, price, or an ad number such as #000123. On an ad page you can message the seller, add the item to your cart, or press Buy now. At checkout you pay by card (Mastercard, Visa or American Express) on Stripe's secure payment page. While you pay, the items are held for you for up to one hour. When the payment succeeds the order is confirmed and the items are marked sold. Then the seller ships each item to the delivery address you typed on the payment page (or you arrange pickup by message). The order page shows Paid, Shipped and Delivered; press I received it when the item arrives." },
   { title: 'Payments, fees and refunds', body: "Only real card payments are accepted. Card numbers are never stored on this site, only the card brand and the last four digits. A small buyer-protection fee is added to the total and shown at checkout. If you paid and need to cancel, contact an admin in this chat; an admin can cancel the order and the refund goes back to the original card through Stripe. Banks usually need several business days to show the refund." },
-  { title: 'Order statuses', body: "Unpaid: the order was started but the payment is not finished; the items are held for up to one hour, and you can finish paying or cancel from the order page. Confirmed: the payment was received and the items are marked sold. Completed: the order is finished. Cancelled: the order was cancelled and the items went back on sale; if you had paid, the money is refunded." },
+  { title: 'Order statuses', body: "Unpaid: the order was started but the payment is not finished; the items are held for up to one hour, and you can finish paying or cancel from the order page. Confirmed: the payment was received and the items are marked sold; each item then goes from Paid to Shipped (with a tracking number if the seller added one) to Delivered when you press I received it. Completed: the order is finished. Cancelled: the order was cancelled and the items went back on sale; if you had paid, the money is refunded." },
   { title: 'Posting an ad', body: "Press Post, choose a category, and write a title, description and city. Leave the price empty to show Please Contact, or enter 0 for a free item. Every ad gets an ad number like #000123. New ads and edited ads may be reviewed by an admin before they appear. Statuses: pending (waiting for review), active (visible to everyone), rejected (the admin gives a reason), reserved (a buyer is paying), sold, and removed. If an ad is rejected, fix it and save it again to send it back for review." },
   { title: 'Messages and safety', body: "Use Message seller on an ad page to write to the owner; free items have a message box under the ad. Find your conversations under Messages in the top bar. Site admins may review messages to keep the marketplace safe. Never share card numbers or passwords in messages. Meet in a public place, check the item before paying, and report anything suspicious to the admin in this chat." },
   { title: 'Reviews', body: "You can rate an ad from 1 to 5 stars and write a comment. You can leave one review per ad, and not on your own ads. Reviews from people with a confirmed purchase show a Verified buyer badge. You can delete your own review. Admins can remove reviews that break the rules." },
@@ -131,17 +131,18 @@ export function createBot({ pool, getSettings, client: injected }) {
     async my_orders(_in, { userId }) {
       const { rows } = await pool.query(
         `SELECT o.id, o.status, o.amount, o.fee, o.card_brand, o.card_last4, o.created_at,
-                COALESCE(json_agg(json_build_object('ad_id', i.ad_id, 'title', i.title, 'price', i.price)) FILTER (WHERE i.id IS NOT NULL), '[]') AS items
+                COALESCE(json_agg(json_build_object('ad_id', i.ad_id, 'title', i.title, 'price', i.price, 'shipped_at', i.shipped_at, 'tracking', i.tracking, 'delivered_at', i.delivered_at)) FILTER (WHERE i.id IS NOT NULL), '[]') AS items
          FROM orders o LEFT JOIN order_items i ON i.order_id = o.id WHERE o.buyer_id = $1 GROUP BY o.id ORDER BY o.created_at DESC LIMIT 10`, [userId]);
       return rows.length ? rows.map((o) => ({ order: o.id, status: o.status, status_meaning: ORDER_MEANING[o.status], total: Number(o.amount) + Number(o.fee),
         placed: o.created_at, card: o.card_last4 ? `${o.card_brand || 'card'} ending ${o.card_last4}` : null,
-        items: o.items.map((i) => ({ ad: ref(i.ad_id), title: clip(i.title, 120), price: Number(i.price) })) })) : { note: 'The user has no orders.' };
+        items: o.items.map((i) => ({ ad: ref(i.ad_id), title: clip(i.title, 120), price: Number(i.price),
+          shipping: i.delivered_at ? 'delivered' : i.shipped_at ? 'shipped' : o.status === 'confirmed' ? 'paid, waiting for the seller to ship' : undefined, tracking: i.tracking || undefined })) })) : { note: 'The user has no orders.' };
     },
     async my_sales(_in, { userId }) {
       const { rows } = await pool.query(
-        `SELECT i.title, i.price, i.ad_id, o.id AS order_id, o.status, o.created_at FROM order_items i JOIN orders o ON o.id = i.order_id
+        `SELECT i.title, i.price, i.ad_id, i.shipped_at, i.delivered_at, o.id AS order_id, o.status, o.created_at FROM order_items i JOIN orders o ON o.id = i.order_id
          WHERE i.seller_id = $1 ORDER BY o.created_at DESC LIMIT 10`, [userId]);
-      return rows.length ? rows.map((s) => ({ ad: ref(s.ad_id), title: clip(s.title, 120), price: Number(s.price), order: s.order_id, order_status: s.status,
+      return rows.length ? rows.map((s) => ({ ad: ref(s.ad_id), title: clip(s.title, 120), price: Number(s.price), order: s.order_id, order_status: s.status, shipping: s.delivered_at ? 'delivered' : s.shipped_at ? 'shipped' : 'not shipped yet',
         status_meaning: ORDER_MEANING[s.status] })) : { note: 'The user has not sold anything yet.' };
     },
     async my_cart(_in, { userId }) {

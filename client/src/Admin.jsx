@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, money, ago, adRef, stars } from './lib.js';
+import { api, money, ago, adRef, stars, shipState } from './lib.js';
 
 /* Hidden staff area at #/admin. Signs in with the fixed ADMIN_USERNAME / ADMIN_PASSWORD from server/.env. */
 const KEY = 'adminSession';
@@ -208,13 +208,13 @@ function Orders({ token }) {
   if (!rows.length) return <p className="empty">No orders yet.</p>;
   const next = { unpaid: [['cancelled', 'Cancel']], pending: [['confirmed', 'Confirm payment'], ['cancelled', 'Cancel']], confirmed: [['completed', 'Mark completed'], ['cancelled', 'Cancel']] };
   return (
-    <Table head={['Order', 'Buyer', 'Item', 'Total', 'Card', 'Status', '']}>
+    <Table head={['Order', 'Buyer', 'Item', 'Total', 'Card', 'Status', 'Shipping', '']}>
       {rows.map((o) => (
         <tr key={o.id}>
           <td>#{o.id}<br /><small>{ago(o.created_at)}</small></td>
           <td>{o.buyer_name}<br /><small>{o.buyer_email}</small></td>
           <td>{o.items.map((i) => `${i.title} (${adRef(i.ad_id)})`).join(', ')}</td>
-          <td>{money(Number(o.amount) + Number(o.fee))}</td><td>{o.card_brand ? o.card_brand + ' ' : ''}•••• {o.card_last4 || '----'}</td><td>{o.status}</td>
+          <td>{money(Number(o.amount) + Number(o.fee))}</td><td>{o.card_brand ? o.card_brand + ' ' : ''}•••• {o.card_last4 || '----'}</td><td>{o.status}</td><td>{shipState(o)}{o.ship_name && <><br /><small>{o.ship_name}</small></>}</td>
           <td className="acts">
             {(next[o.status] || []).map(([s, label]) => (
               <button key={s} className={`plain ${s === 'cancelled' ? 'danger' : ''}`} onClick={() => run(token, '/admin/orders/' + o.id, 'PATCH', { status: s }, load, s === 'cancelled' ? 'Cancel this order, refund the buyer if it was paid, and put the item back on sale?' : null)}>{label}</button>

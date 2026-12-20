@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
-import { api, money, ago, go, adRef, useUnread, useCartCount, refreshCart } from './lib.js';
-import { BuyBox, CartPanel, Checkout, OrderDone, messageOwner } from './Checkout.jsx';
-import { SupportWidget } from './Support.jsx';
+import { useEffect, useRef, useState } from 'react';
+import { api, money, ago, go, adRef, useUnread, useCartCount, refreshCart, shipState } from './lib.js';
+import { BuyBox, CartPanel, SalesPanel, Checkout, OrderDone, messageOwner } from './Checkout.jsx';
+import { SupportWidget, SupportPanel } from './Support.jsx';
 import { Help } from './Help.jsx';
+import { GoogleButton } from './GoogleButton.jsx';
 import { Inbox, Thread } from './Messages.jsx';
 import { Reviews } from './Reviews.jsx';
 import { AdminGate } from './Admin.jsx';
-import { GoogleButton } from './GoogleButton.jsx';
 
 const SECTIONS = ['Buy & Sell', 'Cars & Vehicles', 'Real Estate', 'Jobs', 'Services', 'Pets', 'Community'];
 
@@ -74,7 +74,7 @@ function Header({ session, onLogout, query }) {
   return (
     <header className="header">
       <div className="bar">
-        <a className="logo" href="#/">nearby</a>
+        <a className="logo" href="#/">Nearby</a>
         <Menu />
         <form className="searchbox" onSubmit={submit} role="search">
           <input aria-label="Search" placeholder="Search or ad #" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -99,10 +99,24 @@ function Header({ session, onLogout, query }) {
 
 function Menu() {
   const cats = useFetch('/categories');
+  // 'auto' = shows while the mouse is over it, 'open' = opened by a click or tap, 'closed' = closed by a click until the mouse leaves
+  const [mode, setMode] = useState('auto');
+  const box = useRef(null);
+  useEffect(() => {
+    if (mode !== 'open') return;
+    const away = (e) => { if (!box.current?.contains(e.target)) setMode('auto'); };
+    const esc = (e) => e.key === 'Escape' && setMode('auto');
+    document.addEventListener('mousedown', away);
+    document.addEventListener('touchstart', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('touchstart', away); document.removeEventListener('keydown', esc); };
+  }, [mode]);
+  const canHover = () => window.matchMedia('(hover: hover)').matches;
+  const toggle = () => setMode((m) => (m === 'open' ? 'closed' : m === 'closed' ? 'open' : canHover() ? 'closed' : 'open'));
   return (
-    <div className="menu">
-      <button aria-haspopup="true">Categories ▾</button>
-      <div className="drop">
+    <div className={'menu ' + mode} ref={box} onMouseLeave={() => setMode((m) => (m === 'closed' ? 'auto' : m))}>
+      <button aria-haspopup="true" aria-expanded={mode === 'open'} onClick={toggle}>Categories ▾</button>
+      <div className="drop" onClick={(e) => { if (e.target.closest('a')) setMode('closed'); }}>
         {SECTIONS.map((s) => (
           <div key={s}>
             <h4><a href={`#/search?section=${encodeURIComponent(s)}`}>{s}</a></h4>
@@ -315,7 +329,7 @@ function Login({ onDone }) {
     <div className="authpage">
       <form className="authcard" onSubmit={submit}>
         <h1>{mode === 'login' ? 'Sign in' : 'Create your account'}</h1>
-<GoogleButton onDone={onDone} />
+        <GoogleButton onDone={onDone} />
         <div className="tabs" role="tablist">
           <button type="button" className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')}>Sign in</button>
           <button type="button" className={mode === 'register' ? 'on' : ''} onClick={() => setMode('register')}>Register</button>
@@ -353,6 +367,8 @@ function Dashboard({ token, user }) {
         <div><span>{top ? top.views : '–'}</span>Best ad{top ? `: ${top.title.slice(0, 28)}` : ''}</div>
       </div>
       <CartPanel token={token} />
+      <SalesPanel token={token} />
+      <SupportPanel token={token} />
       <h2>My ads</h2>
       {ads && ads.length === 0 && <p className="empty">You have no ads yet. Post your first one to get started.</p>}
       {ads && ads.length > 0 && (
@@ -375,9 +391,9 @@ function Dashboard({ token, user }) {
       {orders.length === 0 ? <p className="empty">No purchases yet. Open a listing and choose Buy now.</p> : (
         <div className="tablewrap">
           <table>
-            <thead><tr><th>Order</th><th>Item</th><th>Total</th><th>Placed</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Order</th><th>Item</th><th>Total</th><th>Placed</th><th>Status</th><th>Shipping</th><th /></tr></thead>
             <tbody>{orders.map((o) => (
-              <tr key={o.id}><td>#{o.id}</td><td>{o.items.map((i) => i.title).join(', ')}</td><td>{money(Number(o.amount) + Number(o.fee))}</td><td>{ago(o.created_at)}</td><td>{o.status}</td>
+              <tr key={o.id}><td><a href={`#/order/${o.id}`}>#{o.id}</a></td><td>{o.items.map((i) => i.title).join(', ')}</td><td>{money(Number(o.amount) + Number(o.fee))}</td><td>{ago(o.created_at)}</td><td>{o.status}</td><td>{shipState(o)}</td>
                 <td>{o.items[0]?.ad_id && <button className="plain" onClick={() => messageOwner(o.items[0].ad_id, token).catch((e) => alert(e.message))}>Message seller</button>}</td></tr>
             ))}</tbody>
           </table>
@@ -396,19 +412,6 @@ function AdForm({ token, editId }) {
     if (editId) api('/ads/' + editId, {}, token).then((a) => setF({ title: a.title, description: a.description, price: a.price ?? '', city: a.city, category_id: a.category_id, image_url: a.image_url || '' }));
   }, [editId]);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-  const uploadImage = async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const body = new FormData();
-  body.append('image', file);
-  try {
-    const res = await fetch('/api/uploads', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Upload failed');
-    setF((p) => ({ ...p, image_url: data.url }));
-    setErr('');
-  } catch (x) { setErr(x.message); }
-};
   const submit = async (e) => {
     e.preventDefault(); setErr('');
     try {
@@ -429,10 +432,8 @@ function AdForm({ token, editId }) {
       <label>Description<textarea required rows="6" value={f.description} onChange={set('description')} /></label>
       <label>Price ($) <small>leave empty for “Please Contact”, 0 for free</small><input type="number" min="0" value={f.price} onChange={set('price')} /></label>
       <label>City<input required value={f.city} onChange={set('city')} /></label>
-      <label>Photo <small>optional · JPG, PNG or WebP, up to 5 MB</small>
-      <input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadImage} />
-      </label>
-       {f.image_url && <img src={f.image_url} alt="Selected photo" width="160" />}      {err && <p className="err" role="alert">{err}</p>}
+      <label>Image URL <small>optional</small><input value={f.image_url} onChange={set('image_url')} /></label>
+      {err && <p className="err" role="alert">{err}</p>}
       <p className="hint">Ads may be reviewed by an admin before they appear publicly.</p>
       <button className="btn full">{editId ? 'Save changes' : 'Post ad'}</button>
     </form>

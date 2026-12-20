@@ -13,7 +13,10 @@ export const api = async (path, { method = 'GET', body } = {}, token) => {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  if (!res.ok) throw new Error(data?.error || (res.status >= 500 ? 'The API is not responding. Check the API terminal for errors.' : 'Request failed'));
+  if (!res.ok)
+    throw new Error(data?.error || (res.status >= 500
+      ? 'The API is not responding. Check the API terminal for errors, then run "npm run db:setup" in /server and restart it.'
+      : 'Request failed'));
   return data;
 };
 export const money = (p) => (p == null ? 'Please Contact' : Number(p) === 0 ? 'Free' : `$${Number(p).toLocaleString(undefined, { minimumFractionDigits: Number(p) % 1 ? 2 : 0 })}`);
@@ -50,4 +53,18 @@ export const useCartCount = () => {
 export const refreshCart = async (token) => {
   try { cartCount = token ? (await api('/cart', {}, token)).length : 0; } catch { cartCount = 0; }
   cartSubs.forEach((f) => f());
+};
+
+// Shipping progress of an order, for lists: Waiting to ship > Partly shipped > Shipped > Delivered
+export const shipState = (o) => {
+  if (o.status === 'unpaid') return 'Not paid yet';
+  if (o.status === 'pending') return 'Waiting for confirmation';
+  if (o.status === 'cancelled') return '–';
+  if (o.status === 'completed') return 'Delivered';
+  const it = o.items || [];
+  if (!it.length) return '–';
+  if (it.every((i) => i.delivered_at)) return 'Delivered';
+  if (it.every((i) => i.shipped_at)) return 'Shipped';
+  if (it.some((i) => i.shipped_at)) return 'Partly shipped';
+  return 'Waiting to ship';
 };

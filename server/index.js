@@ -33,6 +33,8 @@ const google = googleClientId ? new OAuth2Client(googleClientId) : null;
 console.log(google ? 'Google sign-in: ON' : 'Google sign-in: OFF (add GOOGLE_CLIENT_ID to server/.env)');
 const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
 const CURRENCY = (process.env.CURRENCY || 'cad').toLowerCase();
+// Countries we ship to. Stripe asks the buyer for a delivery address on the payment page. Empty = pickup only.
+const SHIP_COUNTRIES = (process.env.SHIPPING_COUNTRIES ?? 'CA,US').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean);
 
 // Payment succeeded: confirm the order and mark its items sold (safe to call twice)
 async function fulfillOrder(orderId, sessionId) {
@@ -42,9 +44,13 @@ async function fulfillOrder(orderId, sessionId) {
   const intent = s.payment_intent?.id || null;
   const brand = s.payment_intent?.payment_method?.card?.brand || null;
   const last4 = s.payment_intent?.payment_method?.card?.last4 || null;
+  // where to ship it: the delivery address the buyer typed on Stripe's page (the field name depends on the API version)
+  const ship = s.collected_information?.shipping_details || s.shipping_details || null;
   const { rowCount } = await pool.query(
-    `UPDATE orders SET status='confirmed', paid_at=now(), card_brand=$2, card_last4=$3, stripe_payment_intent=$4
-     WHERE id=$1 AND status='unpaid'`, [orderId, brand, last4, intent]);
+    `UPDATE orders SET status='confirmed', paid_at=now(), card_brand=$2, card_last4=$3, stripe_payment_intent=$4,
+       ship_name=$5, ship_address=$6::jsonb
+     WHERE id=$1 AND status='unpaid'`,
+    [orderId, brand, last4, intent, ship?.name || null, ship?.address ? JSON.stringify(ship.address) : null]);
   if (rowCount) await pool.query("UPDATE ads SET status='sold' WHERE id IN (SELECT ad_id FROM order_items WHERE order_id=$1)", [orderId]);
 }
 // Payment abandoned or expired: put the items back on sale
@@ -70,7 +76,9 @@ try {
   await pool.query('CREATE INDEX IF NOT EXISTS kb_tsv_idx ON kb_articles USING GIN (tsv)');
   const { rows: [kb] } = await pool.query('SELECT count(*)::int AS n FROM kb_articles');
   if (!kb.n) for (const a of DEFAULT_KB) await pool.query('INSERT INTO kb_articles (title, body) VALUES ($1, $2)', [a.title, a.body]);
-  console.log(`Database: ${d.name} (payment, Google sign-in and assistant tables ready)`);
+  await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS ship_name TEXT, ADD COLUMN IF NOT EXISTS ship_address JSONB');
+  await pool.query('ALTER TABLE order_items ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS tracking TEXT, ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ');
+  console.log(`Database: ${d.name} (payment, shipping, Google sign-in and assistant tables ready)`);
 } catch (e) { console.error('Database check failed:', e.message, '- run "npm run db:setup" in /server (or import server/db/database.sql)'); }
 
 const app = express();
@@ -284,7 +292,7 @@ app.delete('/api/ads/:id', auth, async (req, res) => {
 });
 
 // ---- Public settings ----
-app.get('/api/settings/public', async (_req, res) => res.json({ fee_percent: (await getSettings()).fee_percent, google_client_id: googleClientId || null, assistant: bot.enabled }));
+app.get('/api/settings/public', async (_req, res) => res.json({ fee_percent: (await getSettings()).fee_percent, google_client_id: googleClientId || null, assistant: bot.enabled, shipping_countries: SHIP_COUNTRIES }));
 
 // ---- Cart (shown inside the user's dashboard) ----
 app.get('/api/cart', auth, async (req, res) => {
@@ -354,6 +362,7 @@ app.post('/api/checkout', auth, async (req, res) => {
         ...(fee > 0 ? [line(`Buyer protection (${fee_percent}%)`, Math.round(fee * 100))] : []),
       ],
       expires_at: Math.floor(Date.now() / 1000) + 60 * 60, // held for an hour; released if unpaid
+      ...(SHIP_COUNTRIES.length && { shipping_address_collection: { allowed_countries: SHIP_COUNTRIES } }),
       success_url: `${CLIENT_URL}/?session_id={CHECKOUT_SESSION_ID}#/order/${order.id}`,
       cancel_url: `${CLIENT_URL}/#/order/${order.id}`,
     };
@@ -410,7 +419,7 @@ app.post('/api/orders/:id/cancel', auth, async (req, res) => {
 });
 
 // ---- Orders ----
-const ORDER_SQL = `SELECT o.*, COALESCE(json_agg(json_build_object('ad_id',i.ad_id,'title',i.title,'price',i.price))
+const ORDER_SQL = `SELECT o.*, COALESCE(json_agg(json_build_object('item_id',i.id,'ad_id',i.ad_id,'title',i.title,'price',i.price,'shipped_at',i.shipped_at,'tracking',i.tracking,'delivered_at',i.delivered_at))
   FILTER (WHERE i.id IS NOT NULL), '[]') AS items FROM orders o LEFT JOIN order_items i ON i.order_id=o.id`;
 
 app.get('/api/orders/mine', auth, async (req, res) => {
@@ -420,6 +429,46 @@ app.get('/api/orders/mine', auth, async (req, res) => {
 app.get('/api/orders/:id', auth, async (req, res) => {
   const { rows } = await pool.query(`${ORDER_SQL} WHERE o.id=$1 AND o.buyer_id=$2 GROUP BY o.id`, [req.params.id, req.user.id]);
   rows[0] ? res.json(rows[0]) : res.status(404).json({ error: 'Order not found.' });
+});
+
+// ---- Shipping: the seller ships each paid item; the buyer confirms it arrived ----
+// Items the signed-in user sold in paid orders, with the delivery address the buyer typed on Stripe's page
+app.get('/api/sales', auth, async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT i.id AS item_id, i.ad_id, i.title, i.price, i.shipped_at, i.tracking, i.delivered_at,
+            o.id AS order_id, o.status AS order_status, o.paid_at, o.ship_name, o.ship_address
+     FROM order_items i JOIN orders o ON o.id = i.order_id
+     WHERE i.seller_id = $1 AND o.status IN ('confirmed', 'completed')
+     ORDER BY o.paid_at DESC NULLS LAST, i.id DESC LIMIT 50`, [req.user.id]);
+  res.json(rows);
+});
+
+app.post('/api/sales/:itemId/ship', auth, async (req, res) => {
+  const tracking = String(req.body.tracking || '').trim().slice(0, 100) || null;
+  const { rowCount } = await pool.query(
+    `UPDATE order_items i SET shipped_at = now(), tracking = $3 FROM orders o
+     WHERE i.id = $1 AND i.seller_id = $2 AND o.id = i.order_id AND o.status = 'confirmed' AND i.shipped_at IS NULL`,
+    [req.params.itemId, req.user.id, tracking]);
+  rowCount ? res.json({ ok: true }) : res.status(400).json({ error: 'This item cannot be marked as shipped (it is not paid, already shipped, or not yours).' });
+});
+
+app.post('/api/orders/:id/items/:itemId/received', auth, async (req, res) => {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rowCount } = await db.query(
+      `UPDATE order_items i SET delivered_at = now() FROM orders o
+       WHERE i.id = $1 AND i.order_id = $2 AND o.id = i.order_id AND o.buyer_id = $3 AND o.status = 'confirmed'
+         AND i.shipped_at IS NOT NULL AND i.delivered_at IS NULL`, [req.params.itemId, req.params.id, req.user.id]);
+    if (!rowCount) { await db.query('ROLLBACK'); return res.status(400).json({ error: 'This item cannot be marked as received yet.' }); }
+    // when every item of the order has arrived, the order is complete
+    await db.query(
+      `UPDATE orders SET status = 'completed'
+       WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM order_items WHERE order_id = $1 AND delivered_at IS NULL)`, [req.params.id]);
+    await db.query('COMMIT');
+    res.json({ ok: true });
+  } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
+  finally { db.release(); }
 });
 
 // ---- Messages between buyer and seller (admins can review threads for safety) ----

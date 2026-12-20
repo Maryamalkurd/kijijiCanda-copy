@@ -67,6 +67,8 @@ CREATE TABLE orders (
   stripe_session_id TEXT,
   stripe_payment_intent TEXT,
   paid_at TIMESTAMPTZ,
+  ship_name TEXT,                      -- delivery name and address typed on Stripe's payment page
+  ship_address JSONB,
   amount NUMERIC(10,2) NOT NULL,       -- items subtotal
   fee NUMERIC(10,2) NOT NULL,          -- 3% buyer protection
   status TEXT NOT NULL DEFAULT 'pending', -- unpaid | confirmed | completed | cancelled (pending = old demo orders)
@@ -79,7 +81,10 @@ CREATE TABLE order_items (
   ad_id INT REFERENCES ads(id) ON DELETE SET NULL,
   seller_id INT REFERENCES users(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
-  price NUMERIC(10,2) NOT NULL
+  price NUMERIC(10,2) NOT NULL,
+  shipped_at TIMESTAMPTZ,              -- set by the seller
+  tracking TEXT,
+  delivered_at TIMESTAMPTZ             -- set when the buyer presses "I received it"
 );
 
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -143,9 +148,9 @@ CREATE TABLE kb_articles (
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX kb_tsv_idx ON kb_articles USING GIN (tsv);
-INSERT INTO kb_articles (title, body) VALUES ($kb$How buying works$kb$, $kb$Browse by category or search by keyword, city, price, or an ad number such as #000123. On an ad page you can message the seller, add the item to your cart, or press Buy now. At checkout you pay by card (Mastercard, Visa or American Express) on Stripe's secure payment page. While you pay, the items are held for you for up to one hour. When the payment succeeds the order is confirmed and the items are marked sold. Then arrange pickup with the seller by message.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$How buying works$kb$, $kb$Browse by category or search by keyword, city, price, or an ad number such as #000123. On an ad page you can message the seller, add the item to your cart, or press Buy now. At checkout you pay by card (Mastercard, Visa or American Express) on Stripe's secure payment page. While you pay, the items are held for you for up to one hour. When the payment succeeds the order is confirmed and the items are marked sold. Then the seller ships each item to the delivery address you typed on the payment page (or you arrange pickup by message). The order page shows Paid, Shipped and Delivered; press I received it when the item arrives.$kb$);
 INSERT INTO kb_articles (title, body) VALUES ($kb$Payments, fees and refunds$kb$, $kb$Only real card payments are accepted. Card numbers are never stored on this site, only the card brand and the last four digits. A small buyer-protection fee is added to the total and shown at checkout. If you paid and need to cancel, contact an admin in this chat; an admin can cancel the order and the refund goes back to the original card through Stripe. Banks usually need several business days to show the refund.$kb$);
-INSERT INTO kb_articles (title, body) VALUES ($kb$Order statuses$kb$, $kb$Unpaid: the order was started but the payment is not finished; the items are held for up to one hour, and you can finish paying or cancel from the order page. Confirmed: the payment was received and the items are marked sold. Completed: the order is finished. Cancelled: the order was cancelled and the items went back on sale; if you had paid, the money is refunded.$kb$);
+INSERT INTO kb_articles (title, body) VALUES ($kb$Order statuses$kb$, $kb$Unpaid: the order was started but the payment is not finished; the items are held for up to one hour, and you can finish paying or cancel from the order page. Confirmed: the payment was received and the items are marked sold; each item then goes from Paid to Shipped (with a tracking number if the seller added one) to Delivered when you press I received it. Completed: the order is finished. Cancelled: the order was cancelled and the items went back on sale; if you had paid, the money is refunded.$kb$);
 INSERT INTO kb_articles (title, body) VALUES ($kb$Posting an ad$kb$, $kb$Press Post, choose a category, and write a title, description and city. Leave the price empty to show Please Contact, or enter 0 for a free item. Every ad gets an ad number like #000123. New ads and edited ads may be reviewed by an admin before they appear. Statuses: pending (waiting for review), active (visible to everyone), rejected (the admin gives a reason), reserved (a buyer is paying), sold, and removed. If an ad is rejected, fix it and save it again to send it back for review.$kb$);
 INSERT INTO kb_articles (title, body) VALUES ($kb$Messages and safety$kb$, $kb$Use Message seller on an ad page to write to the owner; free items have a message box under the ad. Find your conversations under Messages in the top bar. Site admins may review messages to keep the marketplace safe. Never share card numbers or passwords in messages. Meet in a public place, check the item before paying, and report anything suspicious to the admin in this chat.$kb$);
 INSERT INTO kb_articles (title, body) VALUES ($kb$Reviews$kb$, $kb$You can rate an ad from 1 to 5 stars and write a comment. You can leave one review per ad, and not on your own ads. Reviews from people with a confirmed purchase show a Verified buyer badge. You can delete your own review. Admins can remove reviews that break the rules.$kb$);

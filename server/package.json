@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "node --watch --env-file=.env index.js",
     "start": "node --env-file=.env index.js",
-    "db:setup": "node --env-file=.env db/setup.js"
+    "db:setup": "node --env-file=.env db/manage.js setup",
+  "db:check": "node --env-file=.env db/manage.js check"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",

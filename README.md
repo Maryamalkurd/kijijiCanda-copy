@@ -1,4 +1,4 @@
-# Nearby
+# nearby
 
 A local classifieds marketplace in the style of Kijiji. People post ads, message each other, review items and pay by card,
 while an admin approves ads and watches over everything from a hidden panel.
@@ -84,7 +84,8 @@ Keep both terminals open.
 |---|---|---|
 | `server` | `npm run dev` | Starts the API and restarts it when code changes |
 | `server` | `npm start` | Starts the API for production |
-| `server` | `npm run db:setup` | Rebuilds the database from `db/database.sql` (**wipes data**) |
+| `server` | `npm run db:setup` | Rebuilds the database from `db/database.sql`, then verifies it (**wipes data**; with `NODE_ENV=production` it refuses unless you add `FORCE=1`) |
+| `server` | `npm run db:check` | Checks that your database matches `db/database.sql`: tables, columns, indexes, foreign keys and required rows (read-only). The expected structure is read from `database.sql` itself, so it never goes out of date |
 | `client` | `npm run dev` | Starts the website with live reload |
 | `client` | `npm run build` | Builds the website into `client/dist` |
 
@@ -104,6 +105,7 @@ Settings live in `server/.env` (copy `.env.example`). The file is read only when
 | `STRIPE_WEBHOOK_SECRET` | The webhook signing secret, `whsec_...` |
 | `CLIENT_URL` | Where the website runs, `http://localhost:5173` (your `https://` address in production) |
 | `CURRENCY` | `cad`, `usd`, ... |
+| `SHIPPING_COUNTRIES` | Countries you ship to, e.g. `CA,US`. Stripe asks the buyer for a delivery address on the payment page. Empty means pickup only |
 | `ALLOW_TEST_PAYMENTS` | Keep `false`. See [Stripe payments](#stripe-payments) |
 | `GOOGLE_CLIENT_ID` | Google OAuth Web client ID. Empty hides the Google button |
 | `ANTHROPIC_API_KEY` | Turns on the AI help assistant (optional, see below) |
@@ -129,6 +131,8 @@ Checkout sends the buyer to Stripe's own payment page, so card numbers never rea
 For development only you may set `ALLOW_TEST_PAYMENTS=true` and pay with test card `5555 5555 5555 4444`. Nothing is charged and the startup line says `TEST MODE`.
 
 **Order flow:** `unpaid` (items held for one hour) → `confirmed` (Stripe reports a live payment; items become sold) → `completed`.
+
+**After payment, shipping:** the buyer lands on a **Payment received** page that shows the order as paid and tracks each item through **Paid → Shipped → Delivered**, with the delivery address and the tracking number. The seller sees the paid items under **Items to ship** in the dashboard (with the buyer's delivery address), types an optional tracking number and presses **Mark as shipped**. When the item arrives the buyer presses **I received it**; when every item has arrived the order becomes `completed`. Sellers can only ship items from their own paid orders, and the address is shown only to the buyer, that seller and the admin.
 `cancelled` releases the items, and cancelling a paid order in the admin panel refunds it through Stripe.
 Deleting a paid order does **not** refund it, so refund in Stripe first.
 The buyer-protection fee (3% by default) goes to you. Paying sellers out automatically would need Stripe Connect.
@@ -223,7 +227,7 @@ server/
   bot.js                  the AI help assistant: read-only tools, tool loop, limits
   .env                    your settings (never commit)
   db/database.sql         the complete database: tables, categories, settings, sample data
-  db/setup.js             runs database.sql  (npm run db:setup)
+  db/manage.js            runs database.sql (npm run db:setup) and checks the live database against it (npm run db:check)
 client/
   vite.config.js          proxies /api and /uploads to the API
   src/App.jsx             pages, header, footer, dashboard, login
@@ -271,6 +275,8 @@ User calls send `Authorization: Bearer <token>`. Admin calls use the token from 
 - The admin login is separate from user accounts and is rate limited.
 
 ## Known limitations
+
+Shipping is tracked by hand: sellers type the tracking number themselves; there are no carrier labels or live tracking.
 
 Chat uses polling, not websockets. The assistant is read-only and uses keyword search over the help articles. There are no email notifications. Sellers are not paid out through Stripe. There is one admin account.
 Card payments need a verified live Stripe account before anyone can check out.
