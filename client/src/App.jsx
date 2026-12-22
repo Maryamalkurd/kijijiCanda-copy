@@ -138,7 +138,7 @@ function Footer({ session }) {
       </div>
       <div className="fgrid">
         <div>
-          <a className="logo" href="#/">nearby</a>
+          <a className="logo" href="#/">Nearby</a>
           <p>Buy, sell and find almost anything, close to home.</p>
           <button className="btn small" onClick={openSupport}>Contact admin</button>
         </div>
@@ -162,7 +162,7 @@ function Footer({ session }) {
       </div>
       <p className="fsafe">Meet in public places · Never share card details · Messages may be reviewed by admins for safety</p>
       <div className="fbar">
-        <span>© {new Date().getFullYear()} nearby · Demo marketplace built with Express, React and PostgreSQL</span>
+        <span>© {new Date().getFullYear()} Nearby · Demo marketplace built with Express, React and PostgreSQL</span>
         <button className="plain" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>Back to top ↑</button>
       </div>
     </footer>
