@@ -125,7 +125,7 @@ async function viewer(req) {
 }
 
 const bot = createBot({ pool, getSettings });
-console.log(bot.enabled ? `Help assistant: ON (${bot.model})` : 'Help assistant: OFF (set ANTHROPIC_API_KEY in server/.env and run: npm install @anthropic-ai/sdk)');
+console.log(bot.enabled ? `Help assistant: ON (Gemini, ${bot.model})` : 'Help assistant: OFF (set GEMINI_API_KEY in server/.env and restart the API)');
 
 const sign = (u) => jwt.sign({ id: u.id, name: u.name }, process.env.JWT_SECRET, { expiresIn: '7d' });
 

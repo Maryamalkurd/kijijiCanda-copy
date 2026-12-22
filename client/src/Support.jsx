@@ -8,7 +8,7 @@ const Icon = () => (
 );
 const who = (m) => (m.from_bot ? 'Assistant (AI)' : m.from_admin ? 'Admin' : 'You');
 
-/* Floating chat button. With ANTHROPIC_API_KEY set on the server, an AI assistant answers first and an admin can take over. */
+/* Floating chat button. With GEMINI_API_KEY set on the server, an AI assistant answers first and an admin can take over. */
 export function SupportWidget({ session }) {
   const token = session?.token;
   const [open, setOpen] = useState(false);

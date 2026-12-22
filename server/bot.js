@@ -1,9 +1,7 @@
-// Help assistant for the "contact admin" chat.
+// Help assistant for the "contact admin" chat, powered by Google Gemini.
 //   - It can only READ data, through a short list of tools (below).
 //   - Every tool that touches private data uses the user id from the server's login check, never an id chosen by the model.
-//   - It uses Claude through the official SDK:  npm install @anthropic-ai/sdk   and   ANTHROPIC_API_KEY in server/.env
-let Anthropic = null;
-try { ({ default: Anthropic } = await import('@anthropic-ai/sdk')); } catch { /* optional package */ }
+//   - Turn it on with GEMINI_API_KEY in server/.env. It talks to the Gemini API with plain web requests: nothing to install.
 
 // Help articles the assistant searches (the admin can edit them in Admin > Knowledge). Also written into database.sql.
 export const DEFAULT_KB = [
@@ -33,21 +31,24 @@ const AD_MEANING = {
   removed: 'removed by an admin',
 };
 
-const obj = (properties = {}, required = []) => ({ type: 'object', properties, required });
-const str = (description) => ({ type: 'string', description });
+// The tools, in Gemini's function-declaration format. A tool without parameters has no "parameters" field.
+const prop = (type, description) => ({ type, description });
+const str = (description) => prop('STRING', description);
+const params = (properties, required = []) => ({ type: 'OBJECT', properties, ...(required.length && { required }) });
 export const TOOLS = [
   { name: 'search_help', description: 'Search the help articles about how the site works: buying, payments, fees, refunds, order statuses, posting ads, messages, reviews, safety, accounts. Use this first for any "how do I" or "what does ... mean" question.',
-    input_schema: obj({ query: str('Keywords to search for') }, ['query']) },
-  { name: 'get_site_rules', description: 'Current site settings: the buyer-protection fee percentage, whether ads need admin approval, accepted cards.', input_schema: obj() },
+    parameters: params({ query: str('Keywords to search for') }, ['query']) },
+  { name: 'get_site_rules', description: 'Current site settings: the buyer-protection fee percentage, whether ads need admin approval, accepted cards.' },
   { name: 'search_listings', description: 'Search the public active listings. Returns at most 5 with ad numbers.',
-    input_schema: obj({ query: str('Keywords'), category: str('Category or section name, e.g. Furniture or Real Estate'), city: str('City'), max_price: { type: 'number', description: 'Highest price' }, free_only: { type: 'boolean', description: 'Only free items' } }) },
-  { name: 'get_listing', description: 'Details of one listing by its ad number (for example #000123 or 123). Public ads only, plus the current user\'s own ads in any status.', input_schema: obj({ ad_number: str('The ad number') }, ['ad_number']) },
-  { name: 'my_ads', description: "The current user's own ads with status, review note and views.", input_schema: obj() },
-  { name: 'my_orders', description: "The current user's purchases: order number, status, items, total and card brand with last four digits.", input_schema: obj() },
-  { name: 'my_sales', description: "Items the current user sold: item, price and the status of the order. No buyer details.", input_schema: obj() },
-  { name: 'my_cart', description: "The current user's cart.", input_schema: obj() },
+    parameters: params({ query: str('Keywords'), category: str('Category or section name, e.g. Furniture or Real Estate'), city: str('City'), max_price: prop('NUMBER', 'Highest price'), free_only: prop('BOOLEAN', 'Only free items') }) },
+  { name: 'get_listing', description: "Details of one listing by its ad number (for example #000123 or 123). Public ads only, plus the current user's own ads in any status.",
+    parameters: params({ ad_number: str('The ad number') }, ['ad_number']) },
+  { name: 'my_ads', description: "The current user's own ads with status, review note and views." },
+  { name: 'my_orders', description: "The current user's purchases: order number, status, items with shipping status and tracking, total and card brand with last four digits." },
+  { name: 'my_sales', description: 'Items the current user sold: item, price, order status and shipping status. No buyer details.' },
+  { name: 'my_cart', description: "The current user's cart." },
   { name: 'handoff_to_admin', description: 'Pass the chat to a human admin. Use it for refunds, cancellations, disputes, abuse or fraud reports, account changes, upset users, requests for a human, or when you cannot answer.',
-    input_schema: obj({ summary: str('One or two sentences for the admin: what the user needs') }, ['summary']) },
+    parameters: params({ summary: str('One or two sentences for the admin: what the user needs') }, ['summary']) },
 ];
 
 const systemPrompt = (name) => `You are the help assistant of "nearby", a local classifieds marketplace where people buy, sell, message each other and pay by card. You are chatting with ${name}, a signed-in user.
@@ -62,7 +63,7 @@ Rules:
 - Reply in the user's language, in plain text with no markdown, in a few short sentences. Mention ad numbers like #000123 when you talk about ads.
 Today is ${new Date().toISOString().slice(0, 10)}.`;
 
-// Chat rows (oldest first) -> Claude turns: user / assistant alternating, starting with the user
+// Chat rows (oldest first) -> turns: user / assistant alternating, starting with the user
 export function toTurns(rows) {
   const turns = [];
   for (const r of rows) {
@@ -74,10 +75,9 @@ export function toTurns(rows) {
   return turns;
 }
 
-export function createBot({ pool, getSettings, client: injected }) {
-  const apiKey = (process.env.ANTHROPIC_API_KEY || '').trim();
-  const client = injected || (Anthropic && apiKey ? new Anthropic({ apiKey, timeout: 25000, maxRetries: 1 }) : null);
-  const model = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
+export function createBot({ pool, getSettings, fetchImpl = fetch }) {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.7-flash').replace(/^models\//, '');
   const dailyLimit = Number(process.env.BOT_DAILY_LIMIT || 30);
   const ref = (id) => '#' + String(id).padStart(6, '0');
   const clip = (s, n) => String(s ?? '').replace(/[\u0000-\u0008\u000B-\u001F]/g, ' ').slice(0, n);
@@ -162,23 +162,40 @@ export function createBot({ pool, getSettings, client: injected }) {
     catch (e) { console.error(`Assistant tool ${name} failed:`, e.message); return { out: { error: 'Could not look that up.' }, isError: true }; }
   }
 
-  // The tool loop: ask Claude, run the tools it requests, send the results back, repeat until it answers.
+  // ---- talking to Gemini (generateContent over plain HTTPS) ----
+  async function geminiCall(body) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 25000);
+    try {
+      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body: JSON.stringify(body), signal: ctl.signal });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`Gemini ${res.status}: ${data.error?.message || 'request failed'}`);
+      return data;
+    } finally { clearTimeout(timer); }
+  }
+
+  // The tool loop: ask Gemini, run the tools it requests, send the results back, repeat until it answers.
   async function answer(userId, name, history) {
-    const messages = toTurns(history);
-    if (!messages.length) return null;
-    const system = systemPrompt(clip(String(name || '').split(' ')[0], 30) || 'there');
+    const turns = toTurns(history);
+    if (!turns.length) return null;
+    const contents = turns.map((t) => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.content }] }));
+    const systemInstruction = { parts: [{ text: systemPrompt(clip(String(name || '').split(' ')[0], 30) || 'there') }] };
+    const tools = [{ functionDeclarations: TOOLS }];
     for (let step = 0; step < 6; step++) {
-      const res = await client.messages.create({ model, max_tokens: 700, system, tools: TOOLS, messages });
-      if (res.stop_reason !== 'tool_use') {
-        return clip(res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(), 1500) || null;
-      }
-      messages.push({ role: 'assistant', content: res.content });
+      const data = await geminiCall({ systemInstruction, contents, tools, generationConfig: { maxOutputTokens: 2048, temperature: 0.3 } });
+      const parts = data.candidates?.[0]?.content?.parts;
+      if (!parts?.length) return null; // blocked or empty: let a human take over
+      const calls = parts.filter((p) => p.functionCall);
+      if (!calls.length) return clip(parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim(), 1500) || null;
+      contents.push({ role: 'model', parts }); // sent back exactly as received: Gemini 3 needs its thoughtSignature values returned
       const results = [];
-      for (const b of res.content.filter((c) => c.type === 'tool_use')) {
-        const { out, isError } = await run(b.name, b.input, { userId });
-        results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(out).slice(0, 6000), ...(isError && { is_error: true }) });
+      for (const p of calls) {
+        const { name: fn, args, id } = p.functionCall;
+        const { out, isError } = await run(fn, args, { userId });
+        results.push({ functionResponse: { ...(id && { id }), name: fn, response: isError ? { error: out.error } : { result: out } } });
       }
-      messages.push({ role: 'user', content: results });
+      contents.push({ role: 'user', parts: results });
     }
     return null; // too many steps: let a human take over
   }
@@ -190,7 +207,7 @@ export function createBot({ pool, getSettings, client: injected }) {
 
   // Called after a user message is saved. Never throws.
   async function respond(userId, name) {
-    if (!client) return null;
+    if (!apiKey) return null;
     try {
       if (await humanActive(userId) || await overLimit(userId)) return null; // an admin is handling it, or the daily cap is reached
       const { rows } = await pool.query('SELECT from_admin, body FROM support_messages WHERE user_id = $1 ORDER BY id DESC LIMIT 12', [userId]);
@@ -209,5 +226,5 @@ export function createBot({ pool, getSettings, client: injected }) {
     return t;
   }
 
-  return { enabled: !!client, model, respond, handoff, run, answer };
+  return { enabled: !!apiKey, model, respond, handoff, run, answer };
 }

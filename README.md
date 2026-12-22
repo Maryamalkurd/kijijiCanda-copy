@@ -108,8 +108,8 @@ Settings live in `server/.env` (copy `.env.example`). The file is read only when
 | `SHIPPING_COUNTRIES` | Countries you ship to, e.g. `CA,US`. Stripe asks the buyer for a delivery address on the payment page. Empty means pickup only |
 | `ALLOW_TEST_PAYMENTS` | Keep `false`. See [Stripe payments](#stripe-payments) |
 | `GOOGLE_CLIENT_ID` | Google OAuth Web client ID. Empty hides the Google button |
-| `ANTHROPIC_API_KEY` | Turns on the AI help assistant (optional, see below) |
-| `ANTHROPIC_MODEL` | Claude model for the assistant, default `claude-haiku-5-5` |
+| `GEMINI_API_KEY` | Turns on the AI help assistant with Google Gemini (optional, see below) |
+| `GEMINI_MODEL` | Gemini model for the assistant, default `gemini-3.7-flash` |
 | `BOT_DAILY_LIMIT` | Assistant replies per user per 24 hours, default `30` |
 | `NODE_ENV` | Set `production` when deployed |
 
@@ -160,12 +160,12 @@ The round chat button talks to an **assistant that knows your app**. It answers 
 - **Help articles** (database table `kb_articles`, searched with PostgreSQL full-text search): how buying, fees, refunds, order statuses, posting and safety work. The admin edits them in **Admin > Knowledge**.
 - **Live data through read-only tools:** the user's own ads, orders, sales and cart; public listings; the current fee and approval settings.
 
-**Turn it on**
-```powershell
-cd server
-npm install @anthropic-ai/sdk
-```
-Add `ANTHROPIC_API_KEY=your-key` (from the Claude Console) to `server\.env` and restart. The startup line should say `Help assistant: ON`. Without a key the chat works exactly as before (user to admin), and the **Talk to a human** button still works.
+**Turn it on (Google Gemini)**
+1. Create an API key at https://aistudio.google.com/apikey.
+2. Add `GEMINI_API_KEY=your-key` to `server\.env` (and optionally `GEMINI_MODEL=...`), then restart the API. Nothing needs installing.
+3. The startup line should say `Help assistant: ON (gemini, gemini-3.7-flash)`. If your key reports "model not found", pick a current model name in Google AI Studio and put it in `GEMINI_MODEL`.
+
+Without a key the chat works exactly as before (user to admin), and the **Talk to a human** button still works.
 
 **How permissions are enforced**
 - The assistant never gets a database connection or writes SQL. It can call only the fixed tools in `server/bot.js`, and each tool is a prepared query.
@@ -174,9 +174,11 @@ Add `ANTHROPIC_API_KEY=your-key` (from the Claude Console) to `server\.env` and 
 - Ad titles, descriptions and messages are treated as untrusted data (they might contain injected instructions). The system prompt tells the model to ignore instructions found in tool results.
 - The assistant stays silent for 12 hours after an admin replies in the chat, and stops after `BOT_DAILY_LIMIT` replies per user per day. Every answer is saved in the chat, so the admin sees exactly what the user was told.
 
-**Privacy:** the text of the chat and the tool results needed to answer are sent to Anthropic's API. Only the user's first name is sent, never email addresses or other users' data. Say so in your privacy notice; the chat window already tells users the answers are AI-generated and admins may read the chat.
+**Privacy and Google's terms (read before using real customer data).** The chat text and the lookup results needed for an answer are sent to the provider. Only the user's first name is sent, never email addresses or other users' data.
+According to the Gemini API Additional Terms (version of 25 September 2025; check the current ones), the **unpaid** tier lets Google use submitted content to improve its products, human reviewers may read it, and you should not submit personal information to it. Once the Google Cloud project has **billing enabled**, the paid terms apply: content is not used to improve products. Apps serving users in the EEA, Switzerland or the UK must use paid services, and apps likely to be used by people under 18 are not allowed. So: use a free key only with the demo data, and turn billing on before real users chat.
+Say in your privacy notice that an AI provider processes the chat. The chat window already tells users the answers are AI-generated and that admins may read the chat.
 
-**Cost control:** replies are limited to 700 tokens, history to 12 messages, tool loops to 6 calls, and each user to `BOT_DAILY_LIMIT` replies per day.
+**Cost control:** replies are limited to 2048 output tokens (this includes the model's own thinking), history to 12 messages, tool loops to 6 calls, and each user to `BOT_DAILY_LIMIT` replies per day.
 
 **Going further (vectors):** to search by meaning instead of keywords, enable the `pgvector` extension, add an `embedding` column to `kb_articles`, fill it with an embeddings provider, and replace the query in `search_help`. Keyword search is usually enough for a small help center.
 
@@ -298,7 +300,10 @@ Card payments need a verified live Stripe account before anyone can check out.
 | `Stripe payments: OFF ... length 23` | The key is a placeholder or cut short. Copy the whole secret key. |
 | `Stripe payments: DISABLED` | A test key is in use and only real payments are accepted. Use a live key. |
 | `Could not start the payment: ...` | The text after the colon is Stripe's reason. |
-| `Help assistant: OFF` | Set `ANTHROPIC_API_KEY`, run `npm install @anthropic-ai/sdk` in `server`, restart. |
+| `Help assistant: OFF` | Set `GEMINI_API_KEY` in `server\.env` and restart the API. |
+| `Assistant error: Gemini 400 ... API key not valid` | The key is wrong or cut off. Copy it again from Google AI Studio. |
+| `Assistant error: Gemini 404 ... model not found` | Put a current model name from Google AI Studio in `GEMINI_MODEL`. |
+| `Assistant error: Gemini 429` | Rate limit reached (common on the free tier). The chat hands over to an admin until it resets. |
 | No Google button | `GOOGLE_CLIENT_ID` is missing. Set it, restart the API, press Ctrl+F5. |
 | Google `invalid_client` | `GOOGLE_CLIENT_ID` is wrong or not the Web client ID. |
 | Google `origin_mismatch` | Add `http://localhost:5173` to *Authorized JavaScript origins*. |
