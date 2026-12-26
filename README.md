@@ -1,4 +1,4 @@
-# Nearby 
+# Nearby
 
 A local classifieds marketplace in the style of Kijiji. People post ads, message each other, review items and pay by card,
 while an admin approves ads and watches over everything from a hidden panel.
@@ -19,7 +19,7 @@ while an admin approves ads and watches over everything from a hidden panel.
 | For users | For the admin |
 |---|---|
 | Browse by category (opens when you hover **Categories**), search by keyword, city and price, or by ad number such as `#000123` | Live overview: new users, ads, messages and orders, refreshed every 10 seconds |
-| Every ad has an ID number, a picture, reviews (1 to 5 stars, "Verified buyer") and a **Message seller** button | Approve or reject new and edited ads, with a reason shown to the seller |
+| Every ad has an ID number, a picture, reviews (1 to 5 stars, written only after the buyer has received the item) and a **Message seller** button | Approve or reject new and edited ads, with a reason shown to the seller |
 | Free items get a message box right under the ad | Open any user to see their ads, cart, purchases, sales, conversations and reviews, and delete or ban |
 | Register, or **Continue with Google** | Orders: complete, cancel (a paid order is refunded automatically), delete |
 | Dashboard: your ads and their status, your cart, your purchases | Read and delete reviews and conversations |
@@ -86,6 +86,7 @@ Keep both terminals open.
 | `server` | `npm start` | Starts the API for production |
 | `server` | `npm run db:setup` | Rebuilds the database from `db/database.sql`, then verifies it (**wipes data**; with `NODE_ENV=production` it refuses unless you add `FORCE=1`) |
 | `server` | `npm run db:check` | Checks that your database matches `db/database.sql`: tables, columns, indexes, foreign keys and required rows (read-only). The expected structure is read from `database.sql` itself, so it never goes out of date |
+| `server` | `npm run bot:check` | Tests your Gemini setup: is the key accepted, which models your key can use, and does a test chat with all the assistant tools work |
 | `client` | `npm run dev` | Starts the website with live reload |
 | `client` | `npm run build` | Builds the website into `client/dist` |
 
@@ -110,6 +111,7 @@ Settings live in `server/.env` (copy `.env.example`). The file is read only when
 | `GOOGLE_CLIENT_ID` | Google OAuth Web client ID. Empty hides the Google button |
 | `GEMINI_API_KEY` | Turns on the AI help assistant with Google Gemini (optional, see below) |
 | `GEMINI_MODEL` | Gemini model for the assistant, default `gemini-3.7-flash` |
+| `GEMINI_FALLBACK_MODEL` | Optional second model, used when the first one answers "high demand" (503). The assistant also retries a busy model twice by itself |
 | `BOT_DAILY_LIMIT` | Assistant replies per user per 24 hours, default `30` |
 | `NODE_ENV` | Set `production` when deployed |
 
@@ -229,6 +231,7 @@ server/
   bot.js                  the AI help assistant: read-only tools, tool loop, limits
   .env                    your settings (never commit)
   db/database.sql         the complete database: tables, categories, settings, sample data
+  bot.js / bot-check.js   the AI help assistant, and the test for its Gemini setup (npm run bot:check)
   db/manage.js            runs database.sql (npm run db:setup) and checks the live database against it (npm run db:check)
 client/
   vite.config.js          proxies /api and /uploads to the API
@@ -300,6 +303,7 @@ Card payments need a verified live Stripe account before anyone can check out.
 | `Stripe payments: OFF ... length 23` | The key is a placeholder or cut short. Copy the whole secret key. |
 | `Stripe payments: DISABLED` | A test key is in use and only real payments are accepted. Use a live key. |
 | `Could not start the payment: ...` | The text after the colon is Stripe's reason. |
+| Chat answers "Sorry, I could not answer that just now" | Gemini failed. Run `npm run bot:check` in `server`: it names the cause (key, model name, quota). The real error is also in the API terminal on the line starting `Assistant error:`. |
 | `Help assistant: OFF` | Set `GEMINI_API_KEY` in `server\.env` and restart the API. |
 | `Assistant error: Gemini 400 ... API key not valid` | The key is wrong or cut off. Copy it again from Google AI Studio. |
 | `Assistant error: Gemini 404 ... model not found` | Put a current model name from Google AI Studio in `GEMINI_MODEL`. |

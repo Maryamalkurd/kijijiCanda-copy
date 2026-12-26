@@ -188,9 +188,12 @@ export function OrderDone({ id, token }) {
     setBusy(true); setErr('');
     try { after(await api(`/orders/${id}/${path}`, { method: 'POST' }, token)); } catch (x) { setErr(x.message); setBusy(false); load(); }
   };
-  const received = async (itemId) => {
+  const received = async (item) => {
     setBusy(true); setErr('');
-    try { await api(`/orders/${id}/items/${itemId}/received`, { method: 'POST' }, token); } catch (x) { setErr(x.message); }
+    try {
+      await api(`/orders/${id}/items/${item.item_id}/received`, { method: 'POST' }, token);
+      if (item.ad_id) return go(`/review/${item.ad_id}?order=${id}`); // straight to the review page
+    } catch (x) { setErr(x.message); }
     setBusy(false); load();
   };
   const card = o.card_last4 ? `${o.card_brand ? o.card_brand[0].toUpperCase() + o.card_brand.slice(1) + ' ' : ''}•••• ${o.card_last4}` : null;
@@ -256,7 +259,8 @@ export function OrderDone({ id, token }) {
               {i.tracking && <> Tracking number: <b>{i.tracking}</b></>}
             </span>
             <div className="acts">
-              {i.shipped_at && !i.delivered_at && o.status === 'confirmed' && <button className="btn small" disabled={busy} onClick={() => received(i.item_id)}>I received it</button>}
+              {i.shipped_at && !i.delivered_at && o.status === 'confirmed' && <button className="btn small" disabled={busy} onClick={() => received(i)}>I received it</button>}
+              {i.delivered_at && i.ad_id && <a className="btn small" href={`#/review/${i.ad_id}?order=${id}`}>Write a review</a>}
               {i.ad_id && <button className="plain" onClick={() => messageOwner(i.ad_id, token).catch((e) => setErr(e.message))}>Message seller</button>}
             </div>
           </div>

@@ -5,7 +5,7 @@ import { SupportWidget, SupportPanel } from './Support.jsx';
 import { Help } from './Help.jsx';
 import { GoogleButton } from './GoogleButton.jsx';
 import { Inbox, Thread } from './Messages.jsx';
-import { Reviews } from './Reviews.jsx';
+import { Reviews, ReviewPage } from './Reviews.jsx';
 import { AdminGate } from './Admin.jsx';
 
 const SECTIONS = ['Buy & Sell', 'Cars & Vehicles', 'Real Estate', 'Jobs', 'Services', 'Pets', 'Community'];
@@ -48,6 +48,7 @@ export default function App() {
   else if (path === '/checkout') page = guard(<Checkout token={token} />);
   else if (path === '/help') page = <Help />;
   else if (path.startsWith('/checkout/')) page = guard(<Checkout id={path.split('/')[2]} token={token} />);
+  else if (path.startsWith('/review/')) page = guard(<ReviewPage adId={path.split('/')[2]} orderId={query.order} token={token} />);
   else if (path.startsWith('/order/')) page = guard(<OrderDone id={path.split('/')[2]} token={token} />);
   else if (path === '/messages') page = guard(<Inbox token={token} />);
   else if (path.startsWith('/messages/')) page = guard(<Thread id={path.split('/')[2]} token={token} />);

@@ -641,11 +641,17 @@ app.get('/api/admin/conversations/:id', admin, async (req, res) => {
 const verifiedSql = `EXISTS (SELECT 1 FROM order_items i JOIN orders o ON o.id=i.order_id
   WHERE i.ad_id=r.ad_id AND o.buyer_id=r.user_id AND o.status IN ('confirmed','completed'))`;
 
+// A buyer may review an item only after receiving it (pressed "I received it", or an admin completed the order)
+const RECEIVED_SQL = `EXISTS (SELECT 1 FROM order_items i JOIN orders o ON o.id = i.order_id
+  WHERE i.ad_id = $1 AND o.buyer_id = $2 AND (i.delivered_at IS NOT NULL OR o.status = 'completed'))`;
+
 app.get('/api/ads/:id/reviews', async (req, res) => {
   const { rows } = await pool.query(
     `SELECT r.id,r.user_id,r.rating,r.comment,r.created_at,u.name AS author, ${verifiedSql} AS verified
      FROM reviews r JOIN users u ON u.id=r.user_id WHERE r.ad_id=$1 ORDER BY r.created_at DESC`, [req.params.id]);
-  res.json({ reviews: rows, count: rows.length, average: rows.length ? rows.reduce((n, r) => n + r.rating, 0) / rows.length : null });
+  const v = await viewer(req); // is the signed-in visitor allowed to write a review?
+  const can_review = v?.id ? (await pool.query(`SELECT ${RECEIVED_SQL} AS ok`, [req.params.id, v.id])).rows[0].ok : false;
+  res.json({ reviews: rows, count: rows.length, average: rows.length ? rows.reduce((n, r) => n + r.rating, 0) / rows.length : null, can_review });
 });
 
 app.post('/api/ads/:id/reviews', auth, async (req, res) => {
@@ -655,6 +661,8 @@ app.post('/api/ads/:id/reviews', auth, async (req, res) => {
   const { rows: [ad] } = await pool.query('SELECT id,user_id,status FROM ads WHERE id=$1', [req.params.id]);
   if (!ad || !['active', 'sold', 'reserved'].includes(ad.status)) return res.status(404).json({ error: 'Ad not found.' });
   if (ad.user_id === req.user.id) return res.status(400).json({ error: 'You cannot review your own ad.' });
+  const { rows: [got] } = await pool.query(`SELECT ${RECEIVED_SQL} AS ok`, [ad.id, req.user.id]);
+  if (!got.ok) return res.status(403).json({ error: 'You can review an item only after you have received it.' });
   await pool.query(
     `INSERT INTO reviews (ad_id,user_id,rating,comment) VALUES ($1,$2,$3,$4)
      ON CONFLICT (ad_id,user_id) DO UPDATE SET rating=EXCLUDED.rating, comment=EXCLUDED.comment, created_at=now()`,

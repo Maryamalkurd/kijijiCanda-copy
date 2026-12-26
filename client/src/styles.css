@@ -200,3 +200,12 @@ td .snip{max-width:420px}
 .suphead .minbtn:hover,.suphead .minbtn:focus-visible{background:rgba(255,255,255,.22);text-decoration:none}
 .suphead .minbtn::after{content:attr(data-tip);position:absolute;right:0;top:calc(100% + 6px);white-space:nowrap;background:#1d1d2b;color:#fff;font-size:.78rem;padding:4px 8px;border-radius:6px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:2}
 .suphead .minbtn:hover::after,.suphead .minbtn:focus-visible::after{opacity:1}
+/* review page: star picker */
+.starpick{border:0;padding:0;margin:0;display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.starpick legend{font-weight:600;margin-bottom:6px;padding:0;width:100%}
+.starpick label{position:relative;font-size:2.2rem;line-height:1;color:#c9c9d8;cursor:pointer;display:block;font-weight:400}
+.starpick label.on{color:#f5a623}
+.starpick input{position:absolute;opacity:0;width:1px;height:1px}
+.starpick label:focus-within{outline:3px solid #7a6cff;border-radius:6px}
+.starpick .ratingtext{margin-left:8px;font-size:1rem}
+.sr{position:absolute;left:-9999px}

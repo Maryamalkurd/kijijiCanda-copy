@@ -10,7 +10,7 @@ export const DEFAULT_KB = [
   { title: 'Order statuses', body: "Unpaid: the order was started but the payment is not finished; the items are held for up to one hour, and you can finish paying or cancel from the order page. Confirmed: the payment was received and the items are marked sold; each item then goes from Paid to Shipped (with a tracking number if the seller added one) to Delivered when you press I received it. Completed: the order is finished. Cancelled: the order was cancelled and the items went back on sale; if you had paid, the money is refunded." },
   { title: 'Posting an ad', body: "Press Post, choose a category, and write a title, description and city. Leave the price empty to show Please Contact, or enter 0 for a free item. Every ad gets an ad number like #000123. New ads and edited ads may be reviewed by an admin before they appear. Statuses: pending (waiting for review), active (visible to everyone), rejected (the admin gives a reason), reserved (a buyer is paying), sold, and removed. If an ad is rejected, fix it and save it again to send it back for review." },
   { title: 'Messages and safety', body: "Use Message seller on an ad page to write to the owner; free items have a message box under the ad. Find your conversations under Messages in the top bar. Site admins may review messages to keep the marketplace safe. Never share card numbers or passwords in messages. Meet in a public place, check the item before paying, and report anything suspicious to the admin in this chat." },
-  { title: 'Reviews', body: "You can rate an ad from 1 to 5 stars and write a comment. You can leave one review per ad, and not on your own ads. Reviews from people with a confirmed purchase show a Verified buyer badge. You can delete your own review. Admins can remove reviews that break the rules." },
+  { title: 'Reviews', body: "You can rate an item from 1 to 5 stars and write a comment only after you have received it. When you press I received it on your order page you are taken straight to the review page; you can also open it later from the order page. You can leave one review per item and edit it later. Reviews from buyers show a Verified buyer badge. You can delete your own review. Admins can remove reviews that break the rules." },
   { title: 'Account and sign in', body: "Create an account with your email, or choose Continue with Google. A Google account has no password on this site; always use the Google button for it. If you forgot your password or need your account changed or deleted, write to an admin in this chat." },
   { title: 'Contacting the admin', body: "Use the round chat button at the bottom right of any page. The help assistant answers common questions and can look up your own ads, orders and cart. For refunds, cancellations, reports or anything it cannot do, it passes the chat to an admin, who replies in the same conversation. You can also press Talk to a human at any time." },
 ];
@@ -75,9 +75,10 @@ export function toTurns(rows) {
   return turns;
 }
 
-export function createBot({ pool, getSettings, fetchImpl = fetch }) {
+export function createBot({ pool, getSettings, fetchImpl = fetch, retryDelayMs = 1000 }) {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const model = (process.env.GEMINI_MODEL || 'gemini-3.7-flash').replace(/^models\//, '');
+  const fallbackModel = (process.env.GEMINI_FALLBACK_MODEL || '').replace(/^models\//, ''); // optional second model for busy moments
   const dailyLimit = Number(process.env.BOT_DAILY_LIMIT || 30);
   const ref = (id) => '#' + String(id).padStart(6, '0');
   const clip = (s, n) => String(s ?? '').replace(/[\u0000-\u0008\u000B-\u001F]/g, ' ').slice(0, n);
@@ -163,27 +164,34 @@ export function createBot({ pool, getSettings, fetchImpl = fetch }) {
   }
 
   // ---- talking to Gemini (generateContent over plain HTTPS) ----
-  async function geminiCall(body) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 25000);
-    try {
-      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body: JSON.stringify(body), signal: ctl.signal });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(`Gemini ${res.status}: ${data.error?.message || 'request failed'}`);
-      return data;
-    } finally { clearTimeout(timer); }
+  // 500, 503 and 504 mean Google is busy ("high demand"): wait a moment and try again, up to 3 times in total.
+  async function geminiCall(body, useModel) {
+    for (let attempt = 0; ; attempt++) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 25000);
+      let res, data;
+      try {
+        res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body: JSON.stringify(body), signal: ctl.signal });
+        data = await res.json().catch(() => ({}));
+      } finally { clearTimeout(timer); }
+      if (res.ok) return data;
+      const err = new Error(`Gemini ${res.status}: ${data.error?.message || 'request failed'}`);
+      err.busy = [500, 503, 504].includes(res.status);
+      if (err.busy && attempt < 2) { await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1))); continue; }
+      throw err;
+    }
   }
 
   // The tool loop: ask Gemini, run the tools it requests, send the results back, repeat until it answers.
-  async function answer(userId, name, history) {
+  async function converse(userId, name, history, useModel) {
     const turns = toTurns(history);
     if (!turns.length) return null;
     const contents = turns.map((t) => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.content }] }));
     const systemInstruction = { parts: [{ text: systemPrompt(clip(String(name || '').split(' ')[0], 30) || 'there') }] };
     const tools = [{ functionDeclarations: TOOLS }];
     for (let step = 0; step < 6; step++) {
-      const data = await geminiCall({ systemInstruction, contents, tools, generationConfig: { maxOutputTokens: 2048, temperature: 0.3 } });
+      const data = await geminiCall({ systemInstruction, contents, tools, generationConfig: { maxOutputTokens: 2048, temperature: 0.3 } }, useModel);
       const parts = data.candidates?.[0]?.content?.parts;
       if (!parts?.length) return null; // blocked or empty: let a human take over
       const calls = parts.filter((p) => p.functionCall);
@@ -198,6 +206,16 @@ export function createBot({ pool, getSettings, fetchImpl = fetch }) {
       contents.push({ role: 'user', parts: results });
     }
     return null; // too many steps: let a human take over
+  }
+
+  // If the main model stays busy, start the answer again from scratch with the fallback model (if one is set)
+  async function answer(userId, name, history) {
+    try { return await converse(userId, name, history, model); }
+    catch (e) {
+      if (!(e.busy && fallbackModel && fallbackModel !== model)) throw e;
+      console.error(`Gemini model ${model} is busy, trying ${fallbackModel}`);
+      return converse(userId, name, history, fallbackModel);
+    }
   }
 
   const humanActive = async (userId) => (await pool.query(
